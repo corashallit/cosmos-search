@@ -95,10 +95,11 @@ def test_repeat_bound_is_never_below_the_period_search():
 
 def test_magnitudes_and_cells_come_from_the_light_curve():
     rng = np.random.default_rng(3)
-    lc = lightcurves(rng, ("noise",) * 3, flux=10 ** ((25.6874 - 15.2) / 2.5))
+    zp = summary.ZERO_POINTS_DR4  # these light curves run past DR3's end, so they are read as DR4's
+    lc = lightcurves(rng, ("noise",) * 3, flux=10 ** ((zp["G"] - 15.2) / 2.5))
     s = summary.star_summary(lc)
     assert s["g_mag"].to_numpy() == pytest.approx(15.2, abs=0.01)
-    assert s["bp_rp"].to_numpy() == pytest.approx(25.3385 - 24.7479 - 2.5 * np.log10(0.4 / 0.6), abs=0.01)
+    assert s["bp_rp"].to_numpy() == pytest.approx(zp["BP"] - zp["RP"] - 2.5 * np.log10(0.4 / 0.6), abs=0.01)
     assert (s["gbin"] == np.digitize(15.2, drift.G_EDGES[1:-1])).all()
     assert s["flux_ratio"].to_numpy() == pytest.approx(1.0, abs=0.002)        # (0.4 + 0.6) / 1 of the G flux
     more = summary.star_summary(lightcurves(rng, ("noise",) * 3, extra={1: 1.25}))
@@ -599,3 +600,17 @@ def test_pass_flag_and_cuts_end_to_end(tmp_path):
     assert c["fading_by_kind"]["flux excess"]["listed"] == 1
     assert c["above_strength_by_kind"]["FGK dwarf"]["1.0"]["fading"] >= len(fades) - 1
     assert c["above_strength_by_kind"]["flux excess"]["1.0"]["fading"] == 1
+
+
+def test_magnitudes_use_the_zero_points_of_the_release_the_epochs_come_from():
+    import pandas as pd
+
+    from cosmos_search.slow import summary
+
+    assert summary.zero_points(898.0) is summary.ZERO_POINTS and summary.zero_points(np.nan) is summary.ZERO_POINTS
+    assert summary.zero_points(1869.3) is summary.ZERO_POINTS_DR4
+    # Boyajian's star's first DR4 transit: fluxes and the magnitudes DR4 publishes with them
+    med = pd.DataFrame({0: [346329.75], 1: [199822.22], 2: [247264.89]}, index=[2081900940499099136])
+    m = summary.magnitudes(med, summary.zero_points(1857.7))
+    assert abs(m["g_mag"].iloc[0] - 11.774991) < 2e-4
+    assert abs(m["bp_rp"].iloc[0] - (12.079729 - 11.291751)) < 2e-4
