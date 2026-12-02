@@ -68,8 +68,18 @@ except ImportError:  # pragma: no cover - numba ships with lsdb/hats; without it
         return (lambda f: f) if not (args and callable(args[0])) else args[0]
 
 # Vega zero points of DR3's G, BP and RP (Riello et al. 2021): mag = ZP - 2.5 log10(flux in e-/s). Used only to
-# place a star in its magnitude and colour cell, where a few hundredths of a magnitude do not matter.
+# place a star in its magnitude and colour cell.
 ZERO_POINTS = {"G": 25.6874, "BP": 25.3385, "RP": 24.7479}
+# DR4's, read off its epoch photometry on release day (2026-12-02): g_mag + 2.5 log10(g_flux) is 25.6237 on every
+# transit, and so on per band. With DR3's on DR4 fluxes G came out 0.06 mag faint and BP-RP 0.034 mag red.
+ZERO_POINTS_DR4 = {"G": 25.6237, "BP": 25.3313, "RP": 24.7747}
+# DR3's epochs end at BTJD 898 (2017-05-28) and DR4's run to 1870 (2020-01-20): a table with a later epoch is DR4.
+DR3_LAST_BTJD = 950.0
+
+
+def zero_points(t_max):
+    """The zero points of the release whose epochs end at t_max (BTJD): DR4's past DR3's end, else DR3's."""
+    return ZERO_POINTS_DR4 if np.isfinite(t_max) and t_max > DR3_LAST_BTJD else ZERO_POINTS
 
 QUIET_RATIO, QUIET_EXTREME, QUIET_MIN_N = 1.5, 8.0, 20  # release.quiet_ids' defaults
 
@@ -335,12 +345,14 @@ assert _COLS[10] == "s_fade" and _COLS[19] == "slope_g" and _COLS[25] == "abbe_b
     and _COLS[32] == "rep_bound" and len(_COLS) == 34
 
 
-def magnitudes(med_flux):
+def magnitudes(med_flux, zp=None):
     """G, BP-RP and the flux ratio (BP + RP) / G from median fluxes: a frame indexed by source_id with columns
-    0, 1, 2 (G, BP, RP). A star without one of the bands has no ratio."""
+    0, 1, 2 (G, BP, RP). A star without one of the bands has no ratio. zp: the release's zero points
+    (`zero_points`; DR3's when None)."""
+    zp = ZERO_POINTS if zp is None else zp
     flux = {b: med_flux[b].to_numpy(float) if b in med_flux else np.full(len(med_flux), np.nan) for b in drift.BANDS}
     with np.errstate(divide="ignore", invalid="ignore"):
-        mag = {b: ZERO_POINTS[n] - 2.5 * np.log10(flux[b]) for b, n in drift.BANDS.items()}
+        mag = {b: zp[n] - 2.5 * np.log10(flux[b]) for b, n in drift.BANDS.items()}
         ratio = (flux[1] + flux[2]) / flux[0]
     return pd.DataFrame({"g_mag": mag[0], "bp_rp": mag[1] - mag[2], "flux_ratio": ratio}, index=med_flux.index)
 
@@ -354,7 +366,7 @@ def corrected_epochs(lc, table=None, cells=None, marks=True, own=True):
     `drift.normalise` (marks=False reads DR3 without its rejection marks, as DR4's bulk files arrive)."""
     ep = drift.normalise(lc, with_median=True, marks=marks, own=own)
     med = ep.groupby(["source_id", "band"], sort=True)["med_flux"].first().unstack("band")
-    stars = magnitudes(med)
+    stars = magnitudes(med, zero_points(float(ep["t"].max()) if len(ep) else np.nan))
     own = drift.star_cells(stars.reset_index().rename(columns={"g_mag": "phot_g_mean_mag"}))
     if cells is not None:
         given = cells.reindex(own.index)

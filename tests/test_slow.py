@@ -147,6 +147,24 @@ def test_match_gaia_keeps_the_nearest_source_and_retries_a_refused_query(monkeyp
     assert m["sep_arcsec"].iloc[0] == 0.2 and m["phot_variable_flag"].iloc[1] == "VARIABLE"
 
 
+def test_match_gaia_keeps_19_digit_source_ids_exact_when_a_position_has_no_source():
+    from astropy.table import Table
+
+    sid = 5523079113735745920  # not a float64 value: a float column would make it ...745536
+
+    class Service:
+        def query(self, adql, sync=False):
+            ra = float(adql.split("DISTANCE(POINT(")[1].split(",")[0])
+            n = 0 if ra == 12.0 else 1
+            return Table({"source_id": np.array([sid] * n, np.int64), "g_mag": [15.4] * n, "bp_rp": [1.0] * n,
+                          "phot_variable_flag": np.array(["VARIABLE"] * n, str),
+                          "has_epoch_photometry": np.array([True] * n, bool), "sep_arcsec": [0.1] * n})
+
+    k = pd.DataFrame({"name": ["a", "c"], "ra": [10.0, 12.0], "dec": [1.0, 3.0]})
+    m = known.match_gaia(k, Service())
+    assert m["source_id"].iloc[0] == sid and pd.isna(m["source_id"].iloc[1])
+
+
 def test_sky_pixel_and_offsets():
     sid = np.array([5 * 2**35 * 4**7, 5 * 2**35 * 4**7 + 1, 6 * 2**35 * 4**7], dtype=np.int64)
     assert list(drift.sky_pixel(sid, level=5)) == [5, 5, 6]

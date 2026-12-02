@@ -111,8 +111,11 @@ def match_gaia(known, tap, radius_arcsec=RADIUS_ARCSEC, workers=1, log=None):
     m = pd.DataFrame(rows, columns=None if rows else ["source_id", "g_mag", "bp_rp", "phot_variable_flag",
                                                       "has_epoch_photometry", "sep_arcsec", "row"])
     m["phot_variable_flag"] = m["phot_variable_flag"].astype(str)
+    # Nullable integers before the join: a position with no source leaves a gap, and a plain int64 column with a
+    # gap becomes float64, which rounds 19-digit source ids to a multiple of 256-1024 (the known answers of
+    # 2026-11-11 were saved with such ids; found on release day).
+    m["source_id"] = pd.array([int(v) for v in m["source_id"]], dtype="Int64")
     res = known.reset_index(drop=True).join(m.set_index("row"))
-    res["source_id"] = res["source_id"].astype("Int64")
     return res
 
 
