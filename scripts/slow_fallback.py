@@ -68,7 +68,7 @@ def abbe_cmd(a):
 def check_cmd(a):
     lst = pd.read_parquet(a.list)
     w = lst[lst["list"] == "watch"]
-    cols = ["source_id", "g_mag", "n_visits", "slope", "slope_err", "s_fade", "fade_kind"]
+    cols = ["source_id", "g_mag", "bp_rp", "n_visits", "slope", "slope_err", "s_fade", "fade_kind"]  # from_store needs bp_rp
     s = pd.concat([pd.read_parquet(f, columns=cols) for f in sorted(Path(a.summary).glob("*.parquet"))],
                   ignore_index=True)
     s = summary.from_store(s).rename(columns={"slope": "dr4_slope", "slope_err": "dr4_slope_err",
