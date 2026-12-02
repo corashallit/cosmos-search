@@ -298,3 +298,26 @@ thread on or after 2026-12-02; DR4 is due at about 06:00 in Ontario.
 | Release day | First-hour step 1. While no route answers, nothing else; run it again later. Once a route answers: steps 2 to 8, a message to Cora with the first light curve of Boyajian's star, then the run |
 
 kore takes part once Cora says so in the thread that runs the day; the cloud containers do not wait for it.
+
+## Release day, 2026-12-02: what DR4 was like
+
+Started 13:37 UTC when Cora wrote in the day's thread. Files under `/mnt/project-files/release-day/dr4-2026-12-02/`.
+
+| Check | Result |
+|---|---|
+| 1. Routes (13:38) | DataLink answers DR4. No `Gaia/gdr4/` folder on the CDN, so no bulk files. AIP's and ARI's TAP services timed out or refused connections (ARI back at 17:15 with no DR4 epoch table). ESA's anonymous synchronous TAP answered 429 (queue of 50 full); logged-in queries answered in 3 to 4 s |
+| 2. Tables and columns | Schema `gaiadr4`; every column the queries name is there |
+| 3. Bulk file | Not possible (no files) |
+| 4. DataLink | One row per transit, csv; the columns are exactly the draft's and the reader needed no change. 5 stars per call took 200 to 300 s under release load; two pulls of 4 calls each gave 0.19 stars a second together |
+| 5. DR4 against DR3 (192 stars) | 92% of DR3's epochs found in DR4 by transit id, times equal to 2 s. Flux DR4/DR3: G 0.926, BP 0.983, RP 1.021, flat in G. DR4's G errors are 0.61 of DR3's at G < 13 |
+| Zero points | DR4 publishes `g_mag + 2.5 log10(g_flux)` = 25.6237 (BP 25.3313, RP 24.7747) on every transit, against DR3's 25.6874, 25.3385, 24.7479. `slow.summary` uses DR4's for light curves that run past DR3's end (PR #103) |
+| 6. Rejected epochs | No mark in `epoch_photometry`; `EPOCH_FLAGS_VARI` through DataLink works per star (`g_ccd_used`, `bp_used`, `rp_used`). The scoring's own bad-epoch rule stands |
+| 7. Class names | Unchanged in form; `ECL` 3.57 M stars, so `--skip-class ECL` stands (`step7_classes.csv`) |
+| Flags | `transit_proc_flags` has bit 13 set on nearly every transit, so `dr4.FLAG_COSMETIC` marks almost every epoch. The scoring does not read it; the mapping is wrong for DR4 and is only reported |
+
+What went wrong, so it does not happen again:
+
+- **Source ids rounded twice.** The known answers saved on 2026-11-11 carried ids rounded to a multiple of 256 to 1024 (a join made the id column float; fixed in PR #103), and on the day two more joins of 19-digit ids through a column with gaps did the same. A DataLink call for a rounded id answers 200 with an empty body, or the light curve of a different star. Join ids with inner joins or nullable integers, and check `dtype == int64` after every merge.
+- **The cloud container is reclaimed while the session is idle** with no task the harness tracks. Detached jobs (`nohup`, `setsid`) died twice without notice, and files appended through an open handle on `/mnt/project-files/` were lost (whole files written by rename were kept). Long jobs run as a tracked background task that exits before the two-hour limit and is started again.
+
+With no bulk files the run fell back to DataLink: the 2,840 watch-list stars, the 983 known answers matched to DR4 by position, and 2,333 ordinary stars. First outcome of the watch-list (853 stars, raw trends): 35% kept fading at half their DR3 rate or more, 34% slowed, 29% stopped, 2% reversed. Of the 31 with no DR3 variability class, 24 stopped.
