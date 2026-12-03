@@ -39,6 +39,10 @@ POLICIES = {
     # CDS: > 6 queries/s from one IP gets a temporary blacklist. We stay at 2/s across all CDS hosts.
     "cds.unistra.fr": _CDS,
     "u-strasbg.fr": _CDS,
+    # CDS's SIMBAD mirrors during the 2026-11-30 outage: the same manners.
+    "simbad.cfa.harvard.edu": _CDS,
+    "vizier.cfa.harvard.edu": _CDS,
+    "idia.ac.za": _CDS,
     # Gaia archive: <= 5 executing jobs per user (enforced in tap.py), nothing documented per request.
     "gea.esac.esa.int": HostPolicy(max_concurrent=4, min_interval=0.1),
     # Gaia bulk CDN and its S3-style listing endpoint: static files behind a CDN.
