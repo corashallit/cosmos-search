@@ -614,3 +614,25 @@ def test_magnitudes_use_the_zero_points_of_the_release_the_epochs_come_from():
     m = summary.magnitudes(med, summary.zero_points(1857.7))
     assert abs(m["g_mag"].iloc[0] - 11.774991) < 2e-4
     assert abs(m["bp_rp"].iloc[0] - (12.079729 - 11.291751)) < 2e-4
+
+
+def test_fallback_clean_keeps_single_unclassified_stars_with_enough_ccd_epochs():
+    """DR4's phot_g_n_cal counts CCD observations and its Abbe values are per CCD (release day 2026-12-03): the
+    lowest go to few-transit stars, close pairs and periodic variables, so `clean` drops those."""
+    from cosmos_search.slow import fallback
+
+    big = 5523079113735745920
+    abbe = pd.DataFrame({"source_id": np.array([big + k for k in range(8)], dtype=np.int64),
+                         "phot_g_mean_mag": 14.0, "bp_rp": [1.0, 1.0, np.nan, 1.0, 1.0, 1.0, 1.0, 1.0],
+                         "phot_g_n_cal": [500, 40, 500, 500, 500, 500, 500, 500], "phot_g_abbe_value": 0.05})
+    annot = pd.DataFrame({"source_id": abbe["source_id"],
+                          "phot_variable_best_class": ["", "", "", "LPV", "SOLARLIKE", "", "", None],
+                          "ruwe": [1.0, 1.0, 1.0, 1.0, 1.1, 2.0, 1.0, 1.0],
+                          "ipd_frac_multi_peak": [0, 0, 0, 0, 1, 0, 30, 0],
+                          "duplicated_source": [False, False, False, False, False, False, False, True],
+                          "parallax": 1.0, "parallax_over_error": 20.0})
+    kept = fallback.clean(abbe, annot)
+    assert kept["source_id"].tolist() == [big, big + 4]       # few epochs, no colour, LPV, RUWE, blend, duplicate out
+    assert kept["source_id"].dtype == np.int64
+    assert "phot_g_n_cal >= 260" in fallback.abbe_adql(fallback.abbe_cuts(abbe.assign(gbin=0), 0.5))
+    assert "TAP_UPLOAD.ids" in fallback.annotate_adql() and "all_source_flags" in fallback.annotate_adql()

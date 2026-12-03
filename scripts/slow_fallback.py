@@ -3,7 +3,8 @@
 
     python scripts/slow_fallback.py list --watch watchlist_dr3.parquet [--known known.parquet] --out fallback.parquet
     python scripts/slow_fallback.py abbe --out DIR [--share 0.01] [--g-max 16]             # release day, DR4 archive
-    python scripts/slow_fallback.py list --watch ... --known ... --abbe DIR/abbe.parquet --out fallback.parquet
+    python scripts/slow_fallback.py annotate --abbe DIR/abbe.parquet --out DIR/annot       # class, RUWE, blends
+    python scripts/slow_fallback.py list --watch ... --known ... --abbe DIR/abbe.parquet --annot DIR/annot --out ...
     python scripts/slow_fallback.py check --list fallback.parquet --summary R/summary --out watch_outcome.parquet
 
 `list` (no archive needed): the DR3 watch-list with a prediction per star, then the known answers
@@ -30,6 +31,10 @@ def list_cmd(a):
     watch = pd.read_parquet(a.watch) if a.watch else None
     known = pd.read_parquet(a.known) if a.known else None
     abbe = pd.read_parquet(a.abbe) if a.abbe else None
+    if abbe is not None and a.annot:
+        annot = pd.concat([pd.read_parquet(f) for f in sorted(Path(a.annot).glob("*.parquet"))], ignore_index=True)
+        n0, abbe = len(abbe), fallback.clean(abbe, annot)
+        print(f"clean: {len(abbe)} of {n0} Abbe stars kept ({len(annot)} annotated)", flush=True)
     out = fallback.ordered(watch, known, abbe)
     out.to_parquet(a.out, index=False)
     counts = out["list"].value_counts().to_dict()
@@ -70,6 +75,47 @@ def abbe_cmd(a):
     print(f"{len(sel)} stars selected, {len(failed)} slices failed")
 
 
+def annotate_cmd(a):
+    """Class, RUWE and blend flags for the Abbe stars with enough epochs and a colour, `--step` ids per sync
+    upload, one file per piece in OUT (a rerun skips pieces already written)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from astropy.table import Table
+
+    from cosmos_search.gaia.archive import tap
+
+    abbe = pd.read_parquet(a.abbe)
+    abbe = abbe[(abbe["phot_g_n_cal"] >= a.min_n) & abbe["bp_rp"].notna()]
+    if "abbe_max" in abbe:
+        abbe = fallback.ordered(abbe=abbe)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    t, q = tap(), fallback.annotate_adql()
+
+    def one(k):
+        f = out / f"{k:08d}.parquet"
+        if f.exists():
+            return f"{k} done before"
+        err = ""
+        for _ in range(3):
+            try:
+                ids = Table({"source_id": abbe["source_id"].iloc[k:k + a.step].to_numpy()})
+                r = t.query(q, uploads={"ids": ids}, cache=False, sync=True).to_pandas()
+                r.columns = [c.lower() for c in r.columns]
+                r["source_id"] = r["source_id"].astype("int64")
+                r.to_parquet(f.with_suffix(".tmp"), index=False)
+                f.with_suffix(".tmp").rename(f)
+                return f"{k} {len(r)} rows"
+            except Exception as exc:  # noqa: BLE001
+                err = repr(exc)[:200]
+                time.sleep(30)
+        return f"{k} FAILED {err}"
+
+    with ThreadPoolExecutor(a.workers) as pool:
+        for msg in pool.map(one, range(0, len(abbe), a.step)):
+            print(msg, flush=True)
+
+
 def check_cmd(a):
     lst = pd.read_parquet(a.list)
     w = lst[lst["list"] == "watch"]
@@ -96,8 +142,16 @@ def main(argv=None):
     s.add_argument("--watch", help="DR3 watch-list (review-2026-11-10/watchlist_dr3.parquet)")
     s.add_argument("--known", help="known answers (python -m cosmos_search.slow known)")
     s.add_argument("--abbe", help="the abbe step's abbe.parquet")
+    s.add_argument("--annot", help="the annotate step's directory: keep only `fallback.clean` Abbe stars")
     s.add_argument("--out", required=True)
     s.set_defaults(func=list_cmd)
+    n = sub.add_parser("annotate", help="release day: class, RUWE and blend flags of the Abbe stars (for --annot)")
+    n.add_argument("--abbe", required=True, help="the abbe step's abbe.parquet")
+    n.add_argument("--out", required=True)
+    n.add_argument("--min-n", type=int, default=fallback.MIN_N_CAL, help="CCD observations (phot_g_n_cal)")
+    n.add_argument("--step", type=int, default=5000, help="ids per upload")
+    n.add_argument("--workers", type=int, default=3)
+    n.set_defaults(func=annotate_cmd)
     b = sub.add_parser("abbe", help="release day: stars with the lowest G Abbe values, from all_source_photometry")
     b.add_argument("--out", required=True)
     b.add_argument("--share", type=float, default=0.01, help="share of each G bin selected")
