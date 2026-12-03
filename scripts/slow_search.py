@@ -9,13 +9,14 @@
     python scripts/slow_checks.py --fading L/fading.parquet --out L/checks --skip-still --skip-band --skip-class ECL
 
 `pass`: one pass over light curves, scoring every star in them. Inputs: DR4's bulk files on ESA's CDN (--dr4-bulk;
-each is downloaded, read and deleted), DR3's (--dr3-bulk, the trial run), or a directory of light-curve Parquet
-files in epoch.SCHEMA (--lightcurves: mirror fetches, DataLink results). Per input file it writes summary/ (one
-row for every star: `summary.star_summary`, which holds the trend and episode scores), stats/ (the detector's and
-period search's full scores for the stars that need them, `search.score_all`), lightcurves/ (stars near a
-threshold and a random share) and a done-marker, so a second run resumes and machines split the files with
---shard. Without --rule it is the sample for the thresholds: with --files-share and --keep-lightcurves all it
-keeps every light curve of a random share of the files, which are whole patches of sky.
+each is downloaded, read and deleted), DR4's tiles on the DZA mirror (--dza, the same, with only --dza-downloads
+tiles downloading at once while every worker scores; gaia.dr4_dza), DR3's (--dr3-bulk, the trial run), or a
+directory of light-curve Parquet files in epoch.SCHEMA (--lightcurves: mirror fetches, DataLink results). Per input
+file it writes summary/ (one row for every star: `summary.star_summary`, which holds the trend and episode scores),
+stats/ (the detector's and period search's full scores for the stars that need them, `search.score_all`),
+lightcurves/ (stars near a threshold and a random share) and a done-marker, so a second run resumes and machines
+split the files with --shard. Without --rule it is the sample for the thresholds: with --files-share and
+--keep-lightcurves all it keeps every light curve of a random share of the files, which are whole patches of sky.
 `flag`: over the whole run, one sky region at a time: each star's trend against the median of nearby stars of
 similar brightness, colour and flux excess (`summary.reference_table`), the shared-date test, then the fading list, the `early` list and
 their rising mirrors (`search.flag`), summary.json, and reference.parquet (the median trend per sky pixel and
@@ -220,6 +221,12 @@ def _chunks(item, a):
             with dr4_bulk.fetched(item["url"], tmp / f"{item['name']}.parquet", item.get("size"), item.get("md5"),
                                   a["streams"]) as path:
                 yield from read(path)
+    elif item["kind"] == "dza":  # a DZA mirror tile: a TAR of Parquet files, downloaded a few at a time
+        from cosmos_search.gaia import dr4_dza
+
+        tmp = Path(a["out"]) / "tmp"
+        with dr4_dza.downloaded(item, tmp, a["dza_rate"], a["dza_downloads"]) as (tar, _):
+            yield from dr4_dza.iter_tile_lightcurves(tar, tmp / item["name"], keep_all=True)
     else:
         yield from _split(pq.read_table(item["path"]), a["chunk_stars"])
 
@@ -307,6 +314,10 @@ def pass_inputs(a):
     if a.dr3_bulk:
         items = [{"kind": "dr3", "name": dr3_pass.stem(f["name"]), "url": f["url"], "md5": f.get("md5"),
                   "size": f.get("size")} for f in epoch.bulk_files()]
+    elif a.dza:
+        from cosmos_search.gaia import dr4_dza
+
+        items = dr4_dza.load_tiles()
     elif a.dr4_bulk or a.dr4_files:
         from cosmos_search.gaia import dr4_bulk
 
@@ -697,6 +708,10 @@ def main(argv=None):
     c.add_argument("--out", required=True)
     c.add_argument("--dr4-bulk", action="store_true", help="DR4's bulk files on ESA's CDN (download, read, delete)")
     c.add_argument("--dr4-files", help="directory of DR4-shaped bulk Parquet files already on disk")
+    c.add_argument("--dza", action="store_true", help="DR4's epoch photometry tiles on the DZA mirror (download, "
+                                                      "read, delete; off-cloud only: port 1095)")
+    c.add_argument("--dza-downloads", type=int, default=2, help="DZA tiles downloading at once (any --workers)")
+    c.add_argument("--dza-rate", type=float, default=25e6, help="bytes/s per DZA tile (DZA's own scripts: 25 MB/s)")
     c.add_argument("--dr3-bulk", action="store_true", help="stream DR3's bulk files from ESA's CDN (the trial run)")
     c.add_argument("--lightcurves", help="directory of light-curve Parquet files (epoch.SCHEMA)")
     c.add_argument("--prefix", default="Gaia/gdr4/", help="where --dr4-bulk looks on the CDN")
@@ -749,8 +764,8 @@ def main(argv=None):
     m.add_argument("--workers", type=int, default=4)
     m.set_defaults(func=cuts_cmd)
     a = ap.parse_args(argv)
-    if a.cmd == "pass" and sum(bool(x) for x in (a.lightcurves, a.dr3_bulk, a.dr4_bulk, a.dr4_files)) != 1:
-        ap.error("pass needs one of --dr4-bulk, --dr4-files, --dr3-bulk or --lightcurves")
+    if a.cmd == "pass" and sum(bool(x) for x in (a.lightcurves, a.dr3_bulk, a.dr4_bulk, a.dr4_files, a.dza)) != 1:
+        ap.error("pass needs one of --dr4-bulk, --dr4-files, --dza, --dr3-bulk or --lightcurves")
     r = a.func(a)
     return 1 if isinstance(r, int) and r else 0
 
