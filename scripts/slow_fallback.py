@@ -47,15 +47,20 @@ def abbe_cmd(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t, t0 = tap(), time.time()
-    smp = t.query(fallback.abbe_sample_adql(a.sample, a.table, g_max=a.g_max), cache=False).to_pandas()
-    smp.columns = [c.lower() for c in smp.columns]
-    cuts = fallback.abbe_cuts(smp, a.share)
-    cuts.to_csv(out / "abbe_cuts.csv", index=False)
-    print(f"sample {len(smp)} stars in {time.time() - t0:.0f} s; Abbe cut per G bin:\n{cuts}", flush=True)
+    if (out / "abbe_cuts.csv").exists():  # a stopped run resumes with its own cuts (slices are in parts/)
+        cuts = pd.read_csv(out / "abbe_cuts.csv")
+        print(f"cuts from {out / 'abbe_cuts.csv'} (resuming); {len(list((out / 'parts').glob('*.parquet')))} "
+              "slices done", flush=True)
+    else:
+        smp = t.query(fallback.abbe_sample_adql(a.sample, a.table, g_max=a.g_max), cache=False).to_pandas()
+        smp.columns = [c.lower() for c in smp.columns]
+        cuts = fallback.abbe_cuts(smp, a.share)
+        cuts.to_csv(out / "abbe_cuts.csv", index=False)
+        print(f"sample {len(smp)} stars in {time.time() - t0:.0f} s; Abbe cut per G bin:\n{cuts}", flush=True)
     ranges = select.slice_ranges(a.level)[: a.limit or None]
     sel, failed = select.run_selection(t, cuts, ranges, table=a.table, workers=a.workers,
                                        query=lambda c, r: fallback.abbe_adql(c, a.table, source_id_range=r),
-                                       log=lambda s: print(s, flush=True))
+                                       log=lambda s: print(s, flush=True), parts_dir=out / "parts")
     sel.columns = [c.lower() for c in sel.columns]
     sel = sel.assign(gbin=drift.star_cells(sel)["gbin"].to_numpy())
     sel = sel.merge(cuts, on="gbin", how="left")
