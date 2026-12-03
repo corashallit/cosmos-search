@@ -4,6 +4,7 @@ Every number here is a starting value. The error scale and systematic floor are 
 on every run (calibrate.py), and docs/infra/xmatch.md records the fitted values per survey.
 """
 
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -13,8 +14,11 @@ from .geometry import MAS_PER_ARCSEC
 
 HATS = "https://data.lsdb.io/hats"
 IRSA_TAP = "https://irsa.ipac.caltech.edu/TAP"
-VIZIER_TAP = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap"
-SIMBAD_TAP = "https://simbad.cds.unistra.fr/simbad/sim-tap"
+# CDS's Strasbourg services went offline after a security incident (status page, 2026-11-30). SIMBAD has TAP
+# mirrors (COSMOS_SIMBAD_TAP=https://simbad.cfa.harvard.edu/simbad/sim-tap, data to 2026-10-14, or
+# https://simbad.idia.ac.za/simbad/sim-tap); VizieR's mirrors had no TAP on 2026-12-03.
+VIZIER_TAP = os.environ.get("COSMOS_VIZIER_TAP", "https://tapvizier.cds.unistra.fr/TAPVizieR/tap")
+SIMBAD_TAP = os.environ.get("COSMOS_SIMBAD_TAP", "https://simbad.cds.unistra.fr/simbad/sim-tap")
 
 
 @dataclass(frozen=True)
