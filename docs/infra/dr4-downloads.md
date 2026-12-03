@@ -46,6 +46,16 @@ holds gdr1, gdr2, gdr3, gedr3 and gfpr only.
 So AIP is the only partner with a record of serving light curves as a table. Whether, and when, it loads DR4's
 1.2 × 10¹¹ rows is not public.
 
+DR4, checked 2026-12-03 while ESA's DataLink was down: DZA (Deutsches Zentrum für Astrophysik, gaia.dzastro.de, not
+on the 2026-10-23 list) serves every DR4 table except the performance-verification ones as bulk TAR archives of
+Parquet by HEALPix tile, with no ADQL and no single stars. `EpochPhotometry` is 6,589 GB in 1,788 tiles (median
+3.2 GB, largest 16 GB); the portal's `manifest.json` gives sizes and `healpix-tiles-min-max-source-id.csv` each
+tile's source_id range. Files are at `https://xrootd01.desrc.tudastro.de:1095/data-gaia/tiles/<Table>/<Table>-<tile>.tar`;
+port 1095 is not carried by the cloud sessions' proxy, so only kore or another machine can download them.
+`gaia.dr4_dza` lists, inspects and pulls tiles, and `slow_search.py pass --dza` scores every star of them. ARI
+serves 58 DR4 tables by TAP, none of them epoch photometry; its DataLink failed for every star that day. ASI SSDC
+is a web portal with no TAP or DataLink found.
+
 ## ESA DataLink, measured 2026-10-23
 
 Logged in, DR3, csv unless stated. The 50-id cap still holds (51 ids: HTTP 500).

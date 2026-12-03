@@ -4,7 +4,7 @@ Numbers come from what each service documents (docs/infra/net.md lists them with
 service documents nothing, the default is two concurrent connections and no minimum interval.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -58,6 +58,10 @@ POLICIES = {
     # IRSA documents no limit; its ZTF light-curve service takes ~20 s a call, so a few run at once. Calls that hang
     # are cut short and retried.
     "irsa.ipac.caltech.edu": HostPolicy(max_concurrent=4, timeout=120.0),
+    # DZA mirror of Gaia DR4: bulk TAR tiles on an XRootD server (port 1095). The portal asks for reasonable
+    # requests and its own scripts cap curl at 25 MB/s per file; gaia.dr4_dza throttles to that, two at a time.
+    "tudastro.de": HostPolicy(max_concurrent=2, timeout=600.0),
+    "dzastro.de": HostPolicy(max_concurrent=2),
     # HATS catalogues are static Parquet.
     "data.lsdb.io": HostPolicy(max_concurrent=8),
     # SkyMapper and NOIRLab Data Lab TAP document no limit; a star is two short synchronous queries.

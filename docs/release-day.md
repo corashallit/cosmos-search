@@ -322,3 +322,14 @@ What went wrong, so it does not happen again:
 - **The cloud container is reclaimed while the session is idle** with no task the harness tracks. Detached jobs (`nohup`, `setsid`) died twice without notice, and files appended through an open handle on `/mnt/project-files/` were lost (whole files written by rename were kept). Long jobs run as a tracked background task that exits before the two-hour limit and is started again.
 
 With no bulk files the run fell back to DataLink: the 2,840 watch-list stars, the 983 known answers matched to DR4 by position, and 2,333 ordinary stars. Outcome of the whole watch-list (2,840 stars, raw trends): 33% kept fading at half their DR3 rate or more, 37% slowed, 29% stopped, 2% reversed. Of the 88 with no DR3 variability class, 58 stopped and 8 kept fading; all 8 are DR4 class SOLARLIKE, and with other surveys and NEOWISE they look like spotted stars: three turned around after 2019, and the steadiest (Gaia DR4 267375462370537728) stopped in 2019 and stays about 14% faint in ZTF to 2025, with drops of 19% in BP, 13% in RP and 5% in W1 and W2, the pattern of a surface about 100 K cooler (figures `watch_surveys_<id>-light.png`).
+
+On 2026-12-03 from about 09:30 UTC ESA's DataLink answered 500 ("Unable to create connection to database") or
+nothing at all, while its TAP kept working. Other sources of DR4 light curves that day: ARI's TAP has 58 DR4
+tables but no epoch photometry, and its DataLink (`gaia.ari.uni-heidelberg.de/datalink/links?sourceid=ID&release=GaiaDR4`)
+failed for every star; SSDC's portal is a web application without TAP or DataLink; AIP had no DR4 epoch table.
+The DZA mirror (Deutsches Zentrum für Astrophysik, gaia.dzastro.de) serves all of DR4 as bulk TAR files of
+Parquet, including `EpochPhotometry`: 6,589 GB in 1,788 tiles. Its files are on port 1095, which the cloud
+sessions cannot reach, so it is a route for kore or another machine: `python -m cosmos_search.gaia.dr4_dza inspect`
+for one tile first, then `scripts/slow_search.py pass --dza` (all tiles; at most two downloading at once at
+DZA's own 25 MB/s per file). A star list spread over the sky needs nearly every tile (the 55,366 clean stars sit
+in 1,786), so a DZA pull scores every star. See [infra/dr4-downloads.md](infra/dr4-downloads.md).
