@@ -15,6 +15,12 @@ is the variance of the slow part in units of the errors: near 0 for noise (whate
 slow change, and small for a variable that changes faster than Gaia's visits (high uwv, abbe ~ 1). Its noise
 scatter falls as 1 / sqrt(n), so the score is `slow_z = sqrt(n) * slow_excess`. Thresholds come per G bin from
 the stars themselves (a fixed share of each bin), because the error scale and the population change with G.
+
+That reasoning holds for one value per visit. DR4's columns are per CCD (release day, 2026-12-03): `phot_g_n_cal`
+counts CCD observations (8.7 per transit) and the Abbe value is that of the CCD fluxes, where eight of nine
+consecutive pairs fall within one transit. A variable faster than the visits then gives abbe ~ 1/9, not 1, and
+slow_excess ~ s^2 / err^2 whether the change is slow or fast: on DR4 the score measures how variable a star is,
+not how slowly. See `fallback` for what was measured. `MIN_N_CAL` is the epoch cut in CCD observations.
 """
 
 from pathlib import Path
@@ -23,6 +29,8 @@ import numpy as np
 import pandas as pd
 
 from cosmos_search.slow import drift
+
+MIN_N_CAL = 260   # CCD observations (phot_g_n_cal), about 30 transits; the cut was 20, meant as transits
 
 
 def epoch_summary(epochs, col="frac", band=0):
@@ -63,7 +71,7 @@ COLUMNS = ("source_id, phot_g_mean_mag, bp_rp, phot_g_n_cal, phot_g_flux_uwv, ph
 SLOW_Z = "SQRT(phot_g_n_cal) * phot_g_flux_uwv * (1 - phot_g_abbe_value)"
 
 
-def sample_adql(n, table="gaiadr4.all_source_photometry", min_n=20):
+def sample_adql(n, table="gaiadr4.all_source_photometry", min_n=MIN_N_CAL):
     """A representative random sample of n sources (random_index_as is a random permutation of 0..N-1), from
     which the thresholds per G bin are set on DR4's own stars before the selection is run."""
     return (f"SELECT {COLUMNS}, {SLOW_Z} AS slow_z\nFROM {table}\n"
@@ -78,8 +86,8 @@ def slice_ranges(level=3):
     return [(p * width, (p + 1) * width - 1) for p in range(12 * 4 ** level)]
 
 
-def run_selection(tap, cuts, ranges, table="gaiadr4.all_source_photometry", min_n=20, workers=5, log=print,
-                  query=None, parts_dir=None):
+def run_selection(tap, cuts, ranges, table="gaiadr4.all_source_photometry", min_n=MIN_N_CAL, workers=5,
+                  log=print, query=None, parts_dir=None):
     """`adql` over each source_id range, `workers` jobs at a time (ESA allows 5 per user). Returns the selection
     (one row per star) and the ranges that failed after one retry, to run again. query(cuts, range) -> ADQL
     replaces `adql` (for a trial on a table with other columns).
@@ -124,7 +132,7 @@ def run_selection(tap, cuts, ranges, table="gaiadr4.all_source_photometry", min_
     return sel, failed
 
 
-def adql(cuts, table="gaiadr4.all_source_photometry", min_n=20, source_id_range=None):
+def adql(cuts, table="gaiadr4.all_source_photometry", min_n=MIN_N_CAL, source_id_range=None):
     """DR4 query selecting stars whose slow_z exceeds their G bin's threshold (`cuts` from `thresholds`, one row
     per G bin; stars in a bin missing from `cuts` are not selected).
 

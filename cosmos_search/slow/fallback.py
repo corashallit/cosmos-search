@@ -9,9 +9,23 @@ cannot read every star (`summary`), so the order of fetching decides what it can
    (`predict`), so DR4 confirms or refutes it star by star: the first hour's check of the whole chain.
 2. `known`: the known answers (`known`: Boyajian's star, fading Gaia alerts, R CrB, UX Ori and DY Per stars).
 3. `abbe`: on release day, stars brighter than a limit whose G Abbe value in `all_source_photometry` is in the
-   lowest share of their magnitude bin (`abbe_adql`). The Abbe value alone is the right archive-side cut for
-   smooth changes: on DR3's Andromeda field a 1% share picked most steady fades of 1% a year on quiet stars,
-   where the earlier `select.slow_z` cut at 0.1% picked none up to 3% a year (docs/arms/slow-changes.md).
+   lowest share of their magnitude bin (`abbe_adql`), then `clean`. Before release, the Abbe value computed from
+   DR3's per-visit light curves was the right cut for smooth changes: on DR3's Andromeda field a 1% share picked
+   most steady fades of 1% a year on quiet stars (docs/arms/slow-changes.md).
+
+   DR4 publishes something else (found on release day, 2026-12-03). `phot_g_n_cal` counts CCD observations, 8.7
+   per transit (417 stars against their DataLink light curves), and `phot_g_abbe_value` is the Abbe value of those
+   CCD fluxes in time order. Eight of nine consecutive pairs are CCDs of one transit, seconds apart, so the value
+   is about (CCD noise + one ninth of the variance between transits) / (CCD noise + variance between transits):
+   it falls with how far the variance between transits stands above the CCD noise, and barely with how slowly
+   the star changes (a star varying faster than its visits still reaches 1/9). On those 417 stars it did not
+   correlate with the per-transit Abbe value of their light curves (r = -0.08; per-transit values 0.06 to 1.35,
+   median 0.70). The lowest values go to stars with few transits (min_n was meant as 20 transits and let in 2),
+   to close pairs (whose flux changes with the scan direction) and to known periodic variables: of the 20,000
+   lowest with 30 or more transits, 38% have RUWE > 1.4, 53% ipd_frac_multi_peak > 10%, 33% duplicated_source,
+   and 34% are DPAC LPVs. So the list keeps stars with `MIN_N_CAL` CCD observations (about 30 transits) and
+   `clean` keeps single stars with no periodic class (`annotate_adql` fetches what it needs): 358 of those
+   20,000, mostly unclassified, SOLARLIKE, YSO and RS CVn stars.
 
 `scripts/slow_fallback.py` writes the lists.
 """
@@ -20,10 +34,16 @@ import numpy as np
 import pandas as pd
 
 from cosmos_search.slow import drift
+from cosmos_search.slow.select import MIN_N_CAL
 
 DR4_END_BTJD = 1868.5          # 2020-01-20, the last DR4 observation, in the light curves' time (JD - 2457000)
 YEAR = 365.25
 ABBE_COLUMNS = "source_id, phot_g_mean_mag, bp_rp, phot_g_n_cal, phot_g_abbe_value"
+# DPAC classes (all_source_flags.phot_variable_best_class) whose light curves are explained already, or are not stars
+PERIODIC_CLASSES = frozenset({"LPV", "RR", "ECL", "CEP", "DSCT|SXPHE", "ELL", "AGN", "GALAXY", "CV", "SDB", "WD",
+                              "MICROLENSING", "SN", "ACYG", "BCEP", "SPB", "HB", "EP"})
+ANNOTATE_COLUMNS = ("source_id", "phot_variable_best_class", "ruwe", "ipd_frac_multi_peak", "duplicated_source",
+                    "parallax", "parallax_over_error")
 
 
 def predict(watch, t_end=DR4_END_BTJD):
@@ -64,7 +84,7 @@ def outcome(pred_slope, slope, slope_err):
     return np.where(np.isfinite(z) & np.isfinite(p), out, "")
 
 
-def abbe_sample_adql(n, table="gaiadr4.all_source_photometry", min_n=20, g_max=16.0):
+def abbe_sample_adql(n, table="gaiadr4.all_source_photometry", min_n=MIN_N_CAL, g_max=16.0):
     """A random sample of sources brighter than g_max (random_index_as is a random permutation), from which the
     Abbe cut per G bin is set on DR4's own stars."""
     return (f"SELECT {ABBE_COLUMNS}\nFROM {table}\n"
@@ -77,7 +97,7 @@ def abbe_cuts(sample, share=0.01):
     return d.groupby("gbin")["phot_g_abbe_value"].quantile(share).rename("abbe_max").reset_index()
 
 
-def abbe_adql(cuts, table="gaiadr4.all_source_photometry", min_n=20, source_id_range=None):
+def abbe_adql(cuts, table="gaiadr4.all_source_photometry", min_n=MIN_N_CAL, source_id_range=None):
     """Stars whose G Abbe value is below their G bin's cut (`abbe_cuts`), optionally in a source_id range (a slice
     of the sky, `select.slice_ranges`). Column names follow the DR4 draft data model of 2026-06-26."""
     e = drift.G_EDGES
@@ -88,6 +108,27 @@ def abbe_adql(cuts, table="gaiadr4.all_source_photometry", min_n=20, source_id_r
     if source_id_range is not None:
         where += f" AND source_id BETWEEN {int(source_id_range[0])} AND {int(source_id_range[1])}"
     return f"SELECT {ABBE_COLUMNS}\nFROM {table}\nWHERE {where}\n  AND ({bins})"
+
+
+def annotate_adql(upload="ids", release="gaiadr4"):
+    """Class, RUWE and blend flags for the stars of an uploaded table (TAP_UPLOAD.<upload>, column source_id).
+    ESA's sync endpoint answered 5,000 ids in about 35 s on 2026-12-03; 20,000 with a third join timed out."""
+    return (f"SELECT u.source_id, f.phot_variable_best_class, a.ruwe, a.ipd_frac_multi_peak, a.duplicated_source, "
+            f"a.parallax, a.parallax_over_error\nFROM TAP_UPLOAD.{upload} AS u\n"
+            f"JOIN {release}.all_source_flags AS f ON f.source_id = u.source_id\n"
+            f"JOIN {release}.all_source_astrometry AS a ON a.source_id = u.source_id")
+
+
+def clean(abbe, annot, min_n=MIN_N_CAL, ruwe_max=1.4, multi_peak_max=2):
+    """The Abbe stars worth a light curve: at least `min_n` CCD observations, a BP - RP colour, an `annot` row
+    (`annotate_adql`) with no class in PERIODIC_CLASSES, RUWE below `ruwe_max`, ipd_frac_multi_peak (percent) at most
+    `multi_peak_max` and duplicated_source false. Inner join on source_id, so ids stay int64."""
+    a = abbe[(abbe["phot_g_n_cal"] >= min_n) & abbe["bp_rp"].notna()]
+    m = a.merge(annot[list(ANNOTATE_COLUMNS)], on="source_id", how="inner")
+    cls = m["phot_variable_best_class"].fillna("").astype(str)
+    keep = (~cls.isin(PERIODIC_CLASSES) & (m["ruwe"] < ruwe_max) & (m["ipd_frac_multi_peak"] <= multi_peak_max)
+            & ~m["duplicated_source"].fillna(True).astype(bool))
+    return m[keep.to_numpy()].reset_index(drop=True)
 
 
 def ordered(watch=None, known=None, abbe=None):
