@@ -27,7 +27,7 @@ def test_tiles_from_manifest_and_ranges_sorted_with_urls_and_sizes():
     assert [x["tile"] for x in t] == ["000", "0010", "A1"]  # Z9 is not in the table's manifest
     assert t[1]["url"] == ("https://xrootd01.desrc.tudastro.de:1095/data-gaia/tiles/EpochPhotometry/"
                            "EpochPhotometry-0010.tar")
-    assert t[1]["size"] == 200_000_000 and t[1]["name"] == "dza-0010"
+    assert t[1]["size"] == round(0.2 * 2**30) and t[1]["name"] == "dza-0010"  # GiB in the manifest
     assert t[2]["min_source_id"] == 2**62  # 19-digit ids stay exact
 
 
@@ -153,7 +153,8 @@ def test_fetch_resumes_with_a_byte_range_after_a_drop(tmp_path, monkeypatch):
     c = _Client(data)
     n, _ = dr4_dza.fetch("https://x/t.tar", tmp_path / "t.tar", rate=1e12, client=c)
     assert n == 50 and (tmp_path / "t.tar").read_bytes() == data
-    assert c.calls == [{}, {"Range": "bytes=8-"}]
+    assert [h.get("Range") for h in c.calls] == [None, "bytes=8-"]
+    assert all("mailto" not in h["User-Agent"] and "cosmos" not in h["User-Agent"] for h in c.calls)
 
 
 def test_fetch_keeps_to_the_rate(tmp_path, monkeypatch):

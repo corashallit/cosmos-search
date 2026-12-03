@@ -8,11 +8,17 @@ archive of Parquet files, read with the same code as ESA's bulk files (`gaia.dr4
     python scripts/slow_search.py pass --dza ...                                   # every star, tile by tile
 
 DZA serves every DR4 table except the performance-verification ones as bulk downloads only: no ADQL and no single
-stars (checked 2026-12-03, while ESA's DataLink was down). EpochPhotometry is 6,589 GB in 1,788 tiles of varying
-HEALPix level (median 3.2 GB, largest 16 GB). `manifest.json` gives each tile's size in GB and
-`healpix-tiles-min-max-source-id.csv` its source_id range, both on the portal; the files themselves are served on
-port 1095, which the cloud sessions' proxy does not carry, so downloads run on kore or another machine with
-direct access.
+stars (checked 2026-12-03, while ESA's DataLink was down). EpochPhotometry is 6,589 GiB (7.07 TB) in 1,788 tiles
+of varying HEALPix level (median 3.4 GB, largest 17 GB). `manifest.json` gives each tile's size in GiB (the
+portal labels it GB; tile 5211, "2.811", is 3,018,280,960 bytes) and `healpix-tiles-min-max-source-id.csv` its
+source_id range, both on the portal; the files themselves are served on port 1095, which the cloud sessions' proxy
+does not carry, so downloads run on kore or another machine with direct access.
+
+Measured from kore on 2026-12-03 (tile 5211, 14 Parquet files, one row per transit with exactly the draft's
+columns, `dr4_check.file_report` without problems): one stream gave 1.2 to 1.4 MB/s, so a 3 GB tile took 35 to 44
+minutes and reading it 5 s. The 35 stars of that tile also fetched from ESA's DataLink matched in every band:
+the same number of epochs, the same first and last times, medians equal to float32 rounding. At that rate the
+whole table is about two months on one stream; how the rate scales with streams is not measured.
 
 `inspect` downloads one tile, reports the download speed, the archive's members and `dr4_check.file_report` on its
 first Parquet file (columns, star order, times, zero point, the reader on the first rows), then deletes it. Run it
@@ -39,6 +45,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import requests
 
 from cosmos_search.net import get_client
 from cosmos_search.net.blind import check_blind
@@ -50,6 +57,9 @@ BASE = "https://xrootd01.desrc.tudastro.de:1095/data-gaia/"
 TABLE = "EpochPhotometry"
 RATE = 25e6
 WORKERS = 2
+# DZA asks for no contact details, so requests to it carry a plain User-Agent rather than the project client's
+# (which names the project and its contact address).
+HEADERS = {"User-Agent": f"python-requests/{requests.__version__}"}
 
 
 def tile_url(tile, table=TABLE, base=BASE):
@@ -58,20 +68,20 @@ def tile_url(tile, table=TABLE, base=BASE):
 
 def tiles_from(manifest, ranges, table=TABLE, base=BASE):
     """Tile records sorted by first source_id, from the portal's manifest (dict) and source_id ranges (DataFrame with
-    region, min_source_id, max_source_id). `size` is the manifest's GB figure in bytes (rounded to 1 MB there)."""
+    region, min_source_id, max_source_id). `size` is the manifest's figure (GiB, to three decimals) in bytes."""
     sizes = manifest[table]["tile"]
     r = ranges.assign(tile=ranges["region"].astype(str).str.replace("region=", "", regex=False))
     r = r[r["tile"].isin(sizes)].sort_values("min_source_id")
     return [{"kind": "dza", "name": f"dza-{t}", "tile": t, "url": tile_url(t, table, base),
-             "size": round(float(sizes[t]) * 1e9), "min_source_id": int(lo), "max_source_id": int(hi)}
+             "size": round(float(sizes[t]) * 2**30), "min_source_id": int(lo), "max_source_id": int(hi)}
             for t, lo, hi in zip(r["tile"], r["min_source_id"].astype("int64"), r["max_source_id"].astype("int64"))]
 
 
 def load_tiles(table=TABLE, client=None, portal=PORTAL, base=BASE):
     """The table's tiles as listed on the portal (two small files over ordinary HTTPS)."""
     client = client or get_client()
-    manifest = client.get(portal + "manifest.json").json()
-    text = client.get(portal + "healpix-tiles-min-max-source-id.csv").text
+    manifest = client.get(portal + "manifest.json", headers=HEADERS).json()
+    text = client.get(portal + "healpix-tiles-min-max-source-id.csv", headers=HEADERS).text
     ranges = pd.read_csv(io.StringIO(text), dtype={"region": str, "min_source_id": "int64", "max_source_id": "int64"})
     return tiles_from(manifest, ranges, table, base)
 
@@ -103,7 +113,7 @@ def fetch(url, dest, rate=RATE, client=None, attempts=6, chunk=1 << 20, log=None
     t_start, err = time.monotonic(), None
     for attempt in range(attempts):
         have = dest.stat().st_size if dest.exists() else 0
-        headers = {"Range": f"bytes={have}-"} if have else {}
+        headers = {**HEADERS, "Range": f"bytes={have}-"} if have else dict(HEADERS)
         try:
             resp = client.get(url, stream=True, headers=headers)
             try:

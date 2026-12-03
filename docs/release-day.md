@@ -328,8 +328,11 @@ nothing at all, while its TAP kept working. Other sources of DR4 light curves th
 tables but no epoch photometry, and its DataLink (`gaia.ari.uni-heidelberg.de/datalink/links?sourceid=ID&release=GaiaDR4`)
 failed for every star; SSDC's portal is a web application without TAP or DataLink; AIP had no DR4 epoch table.
 The DZA mirror (Deutsches Zentrum für Astrophysik, gaia.dzastro.de) serves all of DR4 as bulk TAR files of
-Parquet, including `EpochPhotometry`: 6,589 GB in 1,788 tiles. Its files are on port 1095, which the cloud
+Parquet, including `EpochPhotometry`: 7.07 TB in 1,788 tiles. Its files are on port 1095, which the cloud
 sessions cannot reach, so it is a route for kore or another machine: `python -m cosmos_search.gaia.dr4_dza inspect`
 for one tile first, then `scripts/slow_search.py pass --dza` (all tiles; at most two downloading at once at
 DZA's own 25 MB/s per file). A star list spread over the sky needs nearly every tile (the 55,366 clean stars sit
 in 1,786), so a DZA pull scores every star. See [infra/dr4-downloads.md](infra/dr4-downloads.md).
+A test on kore the same afternoon (tile 5211) read the tile without problems, and its 35 stars that had also come
+from DataLink matched in every band (epoch counts, first and last times, median fluxes). But DZA sent one stream at
+only 1.2 to 1.4 MB/s, about two months for the whole table at that rate.
