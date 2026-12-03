@@ -17,6 +17,8 @@ scatter falls as 1 / sqrt(n), so the score is `slow_z = sqrt(n) * slow_excess`. 
 the stars themselves (a fixed share of each bin), because the error scale and the population change with G.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -77,19 +79,32 @@ def slice_ranges(level=3):
 
 
 def run_selection(tap, cuts, ranges, table="gaiadr4.all_source_photometry", min_n=20, workers=5, log=print,
-                  query=None):
+                  query=None, parts_dir=None):
     """`adql` over each source_id range, `workers` jobs at a time (ESA allows 5 per user). Returns the selection
     (one row per star) and the ranges that failed after one retry, to run again. query(cuts, range) -> ADQL
-    replaces `adql` (for a trial on a table with other columns)."""
+    replaces `adql` (for a trial on a table with other columns).
+
+    parts_dir: each range's rows are also written there as <lo>.parquet, and a range whose file exists is read
+    back instead of queried, so a run that was stopped resumes (on release day a whole-sky run took longer than
+    one background task may live)."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     query = query or (lambda c, r: adql(c, table=table, min_n=min_n, source_id_range=r))
+    parts_dir = Path(parts_dir) if parts_dir else None
+    if parts_dir:
+        parts_dir.mkdir(parents=True, exist_ok=True)
 
     def one(r):
+        f = parts_dir / f"{r[0]}.parquet" if parts_dir else None
+        if f is not None and f.exists():
+            return pd.read_parquet(f)
         for attempt in range(2):
             try:
                 t = tap.query(query(cuts, r), cache=False).to_pandas()
                 t.columns = [c.lower() for c in t.columns]
+                if f is not None:
+                    t.to_parquet(f.with_suffix(".tmp"), index=False)
+                    f.with_suffix(".tmp").rename(f)
                 return t
             except Exception:  # noqa: BLE001
                 if attempt:
