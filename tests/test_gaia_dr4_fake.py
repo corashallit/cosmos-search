@@ -274,3 +274,29 @@ def test_practice_compares_a_part_of_the_sky_at_a_time(tmp_path):
     changed[0].loc[changed[0].index[0], "n"] += 1
     bad = practice.compare_by_part(a, index(digests + changed, "c"))
     assert not bad["equal"] and bad["n_differs"] == 1 and bad["star_bands"] == whole["star_bands"]
+
+
+def test_datalink_pull_waits_out_a_paused_host(tmp_path, monkeypatch):
+    import time as _time
+
+    from cosmos_search.net.client import HostBlocked
+
+    calls, slept = [], []
+
+    def fetch(part, release, fmt):
+        calls.append(list(part))
+        if len(calls) <= 2:
+            raise HostBlocked("gea", _time.monotonic() + 600, "retries exhausted")
+        return pa.table({"source_id": pa.array(part, pa.int64())})
+
+    monkeypatch.setattr(dr4_datalink, "fetch", fetch)
+    monkeypatch.setattr(dr4_datalink.time, "sleep", slept.append)
+    assert dr4_datalink.pull([1, 2, 3], tmp_path / "dl", workers=1, chunk=3, log=lambda m: None) == 0
+    assert len(calls) == 3 and len(slept) == 2 and all(599 < s < 602 for s in slept)
+    assert (tmp_path / "dl" / "lightcurves" / "chunk-00000000-3.parquet").exists()
+
+    def blocked(part, release, fmt):
+        raise HostBlocked("gea", _time.monotonic(), "retries exhausted")
+
+    monkeypatch.setattr(dr4_datalink, "fetch", blocked)
+    assert dr4_datalink.pull([4, 5], tmp_path / "dl2", workers=1, chunk=2, log=lambda m: None) == 1
