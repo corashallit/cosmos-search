@@ -341,6 +341,6 @@ On 2026-12-04 the infrared check was found to hide lasting drops. `checks.wise_c
 visits inside a drop with the median of all the visits outside it, and a drop that runs to the end of Gaia's light
 curve is still faint in the visits after it, so W1 and W2 looked unchanged and the drop read as "dust in front".
 It now compares with the visits before the drop (with all the visits outside only when fewer than three come
-before). On the 48 fades checked from 2026-12-02 to 12-04, the 23 sun-like (`SOLARLIKE`) ones with infrared data
-dimmed in W1 by a median 0.36 of their G depth: the 0.34 a cooler surface predicts, not the 0.07 of dust in
-front or the 1 of grey blocking.
+before). Of the fades checked from 2026-12-02 to 12-04, the 20 sun-like (`SOLARLIKE`) ones with a drop and
+NEOWISE data dimmed in W1 by a median 0.37 of their G depth (half of them between 0.28 and 0.42): about the 0.34
+a cooler surface predicts, far from the 0.07 of dust in front or the 1 of grey blocking.
