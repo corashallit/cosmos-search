@@ -6,7 +6,9 @@ Each check turns one question into numbers that a natural explanation predicts d
   than the wavelength, or an opaque swarm) dims both equally, ratio 1. Interstellar-like dust dims BP more,
   ratio ~1.7 (DUST_BP_RP). A cooling star also dims BP more, so a ratio above 1 needs the infrared to tell
   dust from temperature.
-- `wise_change`: NEOWISE W1 and W2 inside the episode's dates against outside. Grey blocking dims W1/W2 as much
+- `wise_change`: NEOWISE W1 and W2 inside the episode's dates against before it (against all the visits outside
+  only when fewer than three come before: a drop that never recovers is still faint afterwards, so the later
+  visits would hide it). Grey blocking dims W1/W2 as much
   as G; dust in front dims them by only a few percent of that (WISE_OVER_G_DUST); dust that absorbs starlight
   and re-emits it at a few hundred kelvin brightens them (`reemission`). A change in the star itself dims W1/W2
   far less than G (Rayleigh-Jeans side).
@@ -44,6 +46,7 @@ IRSA_TAP = "https://irsa.ipac.caltech.edu/TAP"
 NEOWISE_RADIUS_ARCSEC = 3.0
 WISE_FLOOR = 1.36    # scatter of NEOWISE visit means over their error from the exposures within each visit,
                      # median of 280 calibration stars (2026-10-30, docs/arms/slow-changes.md)
+WISE_MIN_BEFORE = 3  # visits before an episode needed to use them alone as its baseline (NEOWISE: ~2 a year)
 
 
 def colour(depth_bp, err_bp, depth_rp, err_rp):
@@ -183,9 +186,12 @@ def _scatter(sample_sd, visit_err, dof):
 
 
 def wise_change(lc, t0_mjd, t1_mjd):
-    """Per band: fractional change of the mean visit flux inside [t0, t1] against the median visit outside, with
-    its error (from the visit-to-visit scatter outside, so it includes the star's own slow variability; floored and
-    widened as in the module notes, and counting the outside median's own error)."""
+    """Per band: fractional change of the mean visit flux inside [t0, t1] against the median visit before t0, with
+    its error (from the visit-to-visit scatter of those visits, so it includes the star's own slow variability;
+    floored and widened as in the module notes, and counting the baseline median's own error). The baseline is all
+    the visits outside [t0, t1] only when fewer than WISE_MIN_BEFORE come before t0: a drop that lasts past the end
+    of Gaia's light curve is still faint in the later visits, and a baseline taken from them hides the change (it
+    did, for every lasting drop, until 2026-12-04)."""
     out = {}
     for b in ("W1", "W2"):
         d = lc[lc["band"] == b]
@@ -194,12 +200,15 @@ def wise_change(lc, t0_mjd, t1_mjd):
             continue
         v = _visits(d["mjd"].to_numpy(float), d["flux"].to_numpy(float))
         inside = (v["mjd"] >= t0_mjd) & (v["mjd"] <= t1_mjd)
-        if inside.sum() < 1 or (~inside).sum() < 3:
+        ref = (v["mjd"] < t0_mjd).to_numpy()
+        if ref.sum() < WISE_MIN_BEFORE:
+            ref = ~inside.to_numpy()
+        if inside.sum() < 1 or ref.sum() < 3:
             out[b] = (np.nan, np.nan, int(inside.sum()))
             continue
-        n_in, n_out = int(inside.sum()), int((~inside).sum())
-        base = float(np.median(v.loc[~inside, "flux"]))
-        scatter = _scatter(np.std(v.loc[~inside, "flux"], ddof=1), v.loc[~inside, "err"], n_out - 1)
+        n_in, n_out = int(inside.sum()), int(ref.sum())
+        base = float(np.median(v.loc[ref, "flux"]))
+        scatter = _scatter(np.std(v.loc[ref, "flux"], ddof=1), v.loc[ref, "err"], n_out - 1)
         err = scatter / base * np.sqrt(1 / n_in + np.pi / 2 / n_out)
         out[b] = (float(v.loc[inside, "flux"].mean() / base - 1), float(err), n_in)
     return out

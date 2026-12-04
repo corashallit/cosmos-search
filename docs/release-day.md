@@ -336,3 +336,11 @@ in 1,786), so a DZA pull scores every star. See [infra/dr4-downloads.md](infra/d
 A test on kore the same afternoon (tile 5211) read the tile without problems, and its 35 stars that had also come
 from DataLink matched in every band (epoch counts, first and last times, median fluxes). But DZA sent one stream at
 only 1.2 to 1.4 MB/s, about two months for the whole table at that rate.
+
+On 2026-12-04 the infrared check was found to hide lasting drops. `checks.wise_change` compared the NEOWISE
+visits inside a drop with the median of all the visits outside it, and a drop that runs to the end of Gaia's light
+curve is still faint in the visits after it, so W1 and W2 looked unchanged and the drop read as "dust in front".
+It now compares with the visits before the drop (with all the visits outside only when fewer than three come
+before). On the 48 fades checked from 2026-12-02 to 12-04, the 23 sun-like (`SOLARLIKE`) ones with infrared data
+dimmed in W1 by a median 0.36 of their G depth: the 0.34 a cooler surface predicts, not the 0.07 of dust in
+front or the 1 of grey blocking.
