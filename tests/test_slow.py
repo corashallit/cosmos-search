@@ -350,6 +350,14 @@ def test_checks_colour_and_wise():
     w = checks.wise_change(lc, 57500, 58200)
     assert w["W1"][0] == pytest.approx(-0.02, abs=0.004) and w["W1"][2] >= 3
     assert np.isnan(w["W2"][0])
+    # A drop that lasts: the later visits are still faint, so only the visits before it are the baseline.
+    lasting = 1 + rng.normal(0, 0.003, mjd.size) - 0.12 * (mjd > 57500)
+    w = checks.wise_change(lc.assign(flux=lasting), 57500, 58850)
+    assert w["W1"][0] == pytest.approx(-0.12, abs=0.006)
+    # Too few visits before (faint from the start, then recovered): fall back to all the visits outside.
+    early = 1 + rng.normal(0, 0.003, mjd.size) - 0.02 * (mjd < 58200)
+    w = checks.wise_change(lc.assign(flux=early), 56650, 58200)
+    assert w["W1"][0] == pytest.approx(-0.02, abs=0.004)
     p = checks.wise_predictions(0.01, 5800)
     assert p["W1"]["grey"] == -0.01 and p["W2"]["dust_shell_1000K"] > p["W2"]["dust_shell_300K"] > 0
 
