@@ -33,12 +33,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from cosmos_search.net import get_client
+from cosmos_search.net.client import BudgetExhausted, HostBlocked
 
 from . import archive, dr4, epoch
 
 CHUNK = 5
 WORKERS = 4
 RELEASE = "Gaia DR4"
+# Host pauses a call waits out before it counts as failed. When a burst of errors opens the client's circuit
+# breaker (a 600 s pause), every call fails at once; on 2026-12-04 one pull ran through its last 3,000 calls that
+# way in seconds and stopped. Waiting keeps the pull going after the archive or the proxy recovers.
+PAUSE_WAITS = 6
 
 
 def _text_table(raw):
@@ -104,9 +109,21 @@ def fetch(source_ids, release=RELEASE, fmt="csv", client=None, timeout=600):
     return read_response(resp.content)
 
 
+def _fetch_waiting(part, release, fmt, waits=PAUSE_WAITS):
+    """`fetch`, sitting out up to `waits` host pauses (not a spent budget) before giving up."""
+    for k in range(waits + 1):
+        try:
+            return fetch(part, release, fmt)
+        except HostBlocked as exc:
+            if isinstance(exc, BudgetExhausted) or k == waits:
+                raise
+            time.sleep(max(1.0, exc.until - time.monotonic() + 1.0))
+    raise AssertionError("unreachable")
+
+
 def _one(part, name, out, release, fmt):
     t0 = time.time()
-    lc = fetch(part, release, fmt)
+    lc = _fetch_waiting(part, release, fmt)
     tmp = out / "lightcurves" / (name + ".tmp")
     pq.write_table(lc, tmp, compression="zstd")
     tmp.replace(out / "lightcurves" / name)
