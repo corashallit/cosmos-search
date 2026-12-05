@@ -30,8 +30,15 @@ is in [../release-day.md](../release-day.md).
   one product will return a list of URLs to fetch (curl, wget or Metalink), "easier (albeit not faster)".
 - Archive down from 2026-11-25 12:00 CET until the release, 2026-12-02 ~12:00 CET.
 
-Nothing newer confirms or cancels the bulk plan; the CDN's top level (`gaia.eu-1.cdn77-storage.com/?prefix=Gaia/`)
-holds gdr1, gdr2, gdr3, gedr3 and gfpr only.
+On release the plan held, in a storage bucket of DR4's own: `gaia-dr4.eu-1.cdn77-storage.com` (S3-style listing;
+`cdn.gea.esac.esa.int/?prefix=Gaia/gdr4/` browses it and serves its files). The bucket of earlier releases
+(`gaia.eu-1.cdn77-storage.com`) never lists `Gaia/gdr4/`, and the release-day checks looked only there, so the bulk
+files went unseen from 2026-12-02 to 12-05. Transit-level epoch photometry is
+`Gaia/gdr4/Photometry/EpochPhotometry/data/region=<r>/sector_<s>/EpochPhotometry_<r>_<s>_<n>.parquet`: 33,470
+files, 7.07 TB (SI) in 1,788 regions, about 211 MB each, MD5 sums in `_MD5SUM.txt` beside `data/`. The per-CCD
+table and the other five large epoch products are not on the CDN (`_catalogue_sizes.txt` marks them with `(*)`).
+`archive.DR4_CDN_LIST_URL` (environment `COSMOS_GAIA_DR4_CDN_LIST_URL`) holds the DR4 bucket; pass
+`--prefix Gaia/gdr4/Photometry/EpochPhotometry/` to `slow_search.py pass --dr4-bulk` to list only this product.
 
 ## Partner centres (checked 2026-10-23)
 

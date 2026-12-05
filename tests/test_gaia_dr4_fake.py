@@ -63,8 +63,8 @@ def served(tmp_path, monkeypatch):
     srv = dr4_fake.make_server(root)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"
-    for name, value in (("CDN_URL", url), ("CDN_LIST_URL", url), ("DATALINK_URL", f"{url}/data-server/data"),
-                        ("LOGIN_URL", f"{url}/tap-server/login")):
+    for name, value in (("CDN_URL", url), ("CDN_LIST_URL", url), ("DR4_CDN_LIST_URL", url),
+                        ("DATALINK_URL", f"{url}/data-server/data"), ("LOGIN_URL", f"{url}/tap-server/login")):
         monkeypatch.setattr(archive, name, value)
     yield root, dr3, url, srv
     srv.shutdown()

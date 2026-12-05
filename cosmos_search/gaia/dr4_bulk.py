@@ -76,7 +76,7 @@ def find_files(prefix=PREFIX, client=None):
     MD5 sums come from any file under the same tree whose name mentions md5, in `md5sum` format; paths in it may
     be bare file names or relative paths."""
     client = client or get_client()
-    entries = list(s3_list(archive.CDN_LIST_URL, prefix, client=client))
+    entries = list(s3_list(archive.DR4_CDN_LIST_URL, prefix, client=client))
     sums = {}
     for e in entries:
         if _MD5.search(e.key.rsplit("/", 1)[-1]) and not e.key.endswith(".parquet"):
@@ -101,10 +101,10 @@ def summary(prefix=PREFIX, client=None):
     path names epoch photometry but which this reader does not take (`other_files`, counted by suffix: catalogue
     metadata, or light curves in a format other than Parquet)."""
     client = client or get_client()
-    top = [e.key for e in s3_list(archive.CDN_LIST_URL, prefix, delimiter="/", client=client)]
+    top = [e.key for e in s3_list(archive.DR4_CDN_LIST_URL, prefix, delimiter="/", client=client)]
     files = find_files(prefix, client)
     other = {}
-    for e in s3_list(archive.CDN_LIST_URL, prefix, client=client):
+    for e in s3_list(archive.DR4_CDN_LIST_URL, prefix, client=client):
         if _PRODUCT.search(e.key) and not _EXCLUDE.search(e.key) and not e.key.endswith(".parquet") \
                 and not _MD5.search(e.key.rsplit("/", 1)[-1]):
             name = e.key.rsplit("/", 1)[-1]
