@@ -12,6 +12,9 @@ LOGIN_URL = os.environ.get("COSMOS_GAIA_LOGIN_URL", "https://gea.esac.esa.int/ta
 DATALINK_URL = os.environ.get("COSMOS_GAIA_DATALINK_URL", "https://gea.esac.esa.int/data-server/data")
 CDN_URL = os.environ.get("COSMOS_GAIA_CDN_URL", "https://cdn.gea.esac.esa.int")
 CDN_LIST_URL = os.environ.get("COSMOS_GAIA_CDN_LIST_URL", "https://gaia.eu-1.cdn77-storage.com")
+# DR4 is in a bucket of its own (found 2026-12-05): the DR1-3 bucket above never lists Gaia/gdr4/, which hid the
+# DR4 bulk files from the release-day checks for three days. cdn.gea.esac.esa.int serves files from both.
+DR4_CDN_LIST_URL = os.environ.get("COSMOS_GAIA_DR4_CDN_LIST_URL", "https://gaia-dr4.eu-1.cdn77-storage.com")
 
 # The archive runs at most 5 jobs per user (2026-10-14 release); keep one free for interactive use.
 JOB_SLOTS = 4

@@ -344,3 +344,10 @@ It now compares with the visits before the drop (with all the visits outside onl
 before). Of the fades checked from 2026-12-02 to 12-04, the 20 sun-like (`SOLARLIKE`) ones with a drop and
 NEOWISE data dimmed in W1 by a median 0.37 of their G depth (half of them between 0.28 and 0.42): about the 0.34
 a cooler surface predicts, far from the 0.07 of dust in front or the 1 of grey blocking.
+
+**The bulk files were there all along** (found 2026-12-05). ESA put DR4 in a storage bucket of its own,
+`gaia-dr4.eu-1.cdn77-storage.com`, and every check from 2026-12-02 listed only the bucket of DR1 to DR3, which has
+no `Gaia/gdr4/` (the files are dated 2026-11-24 to 11-30). Transit-level epoch photometry: 33,470 Parquet files,
+7.07 TB, under `Gaia/gdr4/Photometry/EpochPhotometry/`; the code read them unchanged once pointed at that bucket
+(now `archive.DR4_CDN_LIST_URL`). The checks of the first hour should list a release's own storage from the CDN's
+browse page (`cdn.gea.esac.esa.int/?prefix=...` names the bucket it reads) rather than assume the old one.

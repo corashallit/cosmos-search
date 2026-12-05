@@ -409,7 +409,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def env_lines(url):
     return [f"export COSMOS_GAIA_CDN_URL={url}", f"export COSMOS_GAIA_CDN_LIST_URL={url}",
-            f"export COSMOS_GAIA_DATALINK_URL={url}/data-server/data", f"export COSMOS_GAIA_LOGIN_URL={url}/tap-server/login"]
+            f"export COSMOS_GAIA_DR4_CDN_LIST_URL={url}", f"export COSMOS_GAIA_DATALINK_URL={url}/data-server/data",
+            f"export COSMOS_GAIA_LOGIN_URL={url}/tap-server/login"]
 
 
 def point_archive_at(url):
@@ -420,7 +421,7 @@ def point_archive_at(url):
     for line in env_lines(url):
         key, value = line.removeprefix("export ").split("=", 1)
         os.environ[key] = value
-    archive.CDN_URL = archive.CDN_LIST_URL = url
+    archive.CDN_URL = archive.CDN_LIST_URL = archive.DR4_CDN_LIST_URL = url
     archive.DATALINK_URL, archive.LOGIN_URL = f"{url}/data-server/data", f"{url}/tap-server/login"
 
 
