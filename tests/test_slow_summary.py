@@ -636,3 +636,80 @@ def test_fallback_clean_keeps_single_unclassified_stars_with_enough_ccd_epochs()
     assert kept["source_id"].dtype == np.int64
     assert "phot_g_n_cal >= 260" in fallback.abbe_adql(fallback.abbe_cuts(abbe.assign(gbin=0), 0.5))
     assert "TAP_UPLOAD.ids" in fallback.annotate_adql() and "all_source_flags" in fallback.annotate_adql()
+
+
+def test_events_let_a_machine_count_the_shared_date_test_like_one_table(tmp_path):
+    """A pass split over machines: the stars another machine holds in a pixel at the edge of a file count in the
+    shared-date test exactly as if every star were in one table."""
+    ss = _script("slow_search")
+    rng = np.random.default_rng(3)
+    n = 400
+    pix = np.repeat([0, 1, 2, 3], [200, 100, 50, 50])
+    sid = pix.astype(np.int64) * 2 ** 47 + 1 + np.arange(n)
+    t = pd.DataFrame({"source_id": sid, "sigma_visit": 0.002, "s_fade": rng.normal(0, 3, n),
+                      "s_rise": rng.normal(0, 3, n), "dim_t0": rng.uniform(0, 1000, n),
+                      "rise_t0": rng.uniform(0, 1000, n)})
+    crowd = [140, 145, *range(152, 200, 6)]   # ten stars of pixel 0 step down on one date: two on machine A
+    t.loc[crowd, "s_fade"], t.loc[crowd, "dim_t0"] = 10.0, 523.0
+    t.loc[320, "s_fade"], t.loc[320, "dim_t0"] = 10.0, 523.0     # inside file 3's own sky, pixel 2
+    files = {"f1": t.iloc[:150], "f2": t.iloc[150:280], "f3": t.iloc[280:]}   # A: f1 and f3, B: f2
+    for k, d in files.items():
+        d.to_parquet(tmp_path / f"{k}.parquet", index=False)
+    e3 = ss.edge_events(tmp_path / "f3.parquet")
+    assert set(drift.sky_pixel(e3["source_id"], 6)) <= {1, 3}       # pixel 2 is file 3's alone
+    assert 320 + 1 + 2 * 2 ** 47 not in set(e3["source_id"])
+    ev = pd.concat([ss.edge_events(tmp_path / f"{k}.parquet") for k in files], ignore_index=True)
+    whole = rule_v3.shared(t)
+    a = pd.concat([files["f1"], files["f3"]], ignore_index=True)
+    on_a = ss.shared_with(a, ev)                                     # A's own rows in ev are left out
+    pd.testing.assert_frame_equal(on_a, whole.iloc[np.r_[0:150, 280:400]].reset_index(drop=True))
+    assert on_a["shared_fade"].iloc[[140, 145]].all()
+    assert not rule_v3.shared(a)["shared_fade"].iloc[[140, 145]].any()   # without B's stars, A cannot tell
+    b = files["f2"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(ss.shared_with(b, ev), whole.iloc[150:280].reset_index(drop=True))
+
+
+def test_a_split_pass_flagged_with_events_and_combined_gives_the_lists_of_one_run(tmp_path):
+    import json
+
+    import pyarrow.parquet as pq
+
+    ss = _script("slow_search")
+    rng = np.random.default_rng(13)
+    flux = 10 ** ((25.6874 - 14.2) / 2.5)
+    lcdir = tmp_path / "lc"
+    lcdir.mkdir()
+    for k in range(2):
+        pq.write_table(lightcurves(rng, ("noise",) * 120 + ("fade", "dip", "rise", "short"), flux=flux,
+                                   sid0=1 + k * 1000), lcdir / f"part{k}.parquet")
+        (tmp_path / f"lc{k}").mkdir()
+        (tmp_path / f"lc{k}" / f"part{k}.parquet").symlink_to(lcdir / f"part{k}.parquet")
+    rule = str(rule_v3.RULE_DIR)
+    for name, src in (("run", lcdir), ("run0", tmp_path / "lc0"), ("run1", tmp_path / "lc1")):
+        assert ss.main(["pass", "--out", str(tmp_path / name), "--lightcurves", str(src), "--rule", rule,
+                        "--workers", "1"]) == 0
+    assert ss.main(["flag", "--run", str(tmp_path / "run"), "--out", str(tmp_path / "L")]) == 0
+    for k in range(2):
+        assert ss.main(["events", "--run", str(tmp_path / f"run{k}"), "--out", str(tmp_path / "EV")]) == 0
+    assert sorted(p.name for p in (tmp_path / "EV").iterdir()) == ["events-run0-000.parquet",
+                                                                   "events-run1-000.parquet"]
+    for k in range(2):
+        assert ss.main(["flag", "--run", str(tmp_path / f"run{k}"), "--events", str(tmp_path / "EV"),
+                        "--out", str(tmp_path / f"L{k}")]) == 0
+    assert ss.main(["combine", "--runs", str(tmp_path / "L0"), str(tmp_path / "L1"),
+                    "--out", str(tmp_path / "LC")]) == 0
+    one, two = tmp_path / "L", tmp_path / "LC"
+    for name in ("fading", "early", "rising"):
+        assert set(pd.read_parquet(one / f"{name}.parquet")["id"]) == set(pd.read_parquet(two / f"{name}.parquet")["id"])
+    f1 = pd.read_parquet(one / "flags.parquet").set_index("id")
+    f2 = pd.read_parquet(two / "flags.parquet").set_index("id").loc[f1.index]
+    assert (f1["shared_fade"] == f2["shared_fade"]).all() and (f1["shared_rise"] == f2["shared_rise"]).all()
+    s1, s2 = (json.loads((d / "summary.json").read_text()) for d in (one, two))
+    assert (s1["stars"], s1["with_scores"]) == (s2["stars"], s2["with_scores"]) == (248, 246)
+    for grp, g in s1["by_magnitude"].items():
+        for key in ("scored", "fading", "early", "rising", "fade_set_aside_shared_date"):
+            assert s2["by_magnitude"][grp][key] == g[key]
+    assert s2["trend_offset_by_G"]["14-15"]["stars"] == s1["trend_offset_by_G"]["14-15"]["stars"]
+    ref = pd.read_parquet(two / "reference.parquet")
+    assert not ref.duplicated(ss.REF_KEYS).any() and len(ref) <= len(pd.read_parquet(tmp_path / "L0" / "reference.parquet")) + len(pd.read_parquet(tmp_path / "L1" / "reference.parquet"))
+    assert ss.main(["combine", "--runs", str(tmp_path / "L0"), str(tmp_path / "L0"), "--out", str(tmp_path / "X")]) == 1
