@@ -753,6 +753,39 @@ RANK_COLUMNS = ["id", "kind", "classified", "strength", "rise_strength", "phot_g
 RANKED = ["q_kind", "n_fade_kind", "n_rise_kind", "read_order", "rise_order"]
 
 
+def restrength_cmd(a):
+    """Strength of a flag output's fading and early lists without the episodes the shared-date test set aside
+    (`search.strengths`, as `flag` gives it since 2026-12-06), from the lists' own columns and flags.parquet's
+    shared_fade; the lists are written again in reading order, the kind's ties strongest first. For a run flagged
+    before then. flags.parquet keeps the strengths it had: a star off the fading and early lists has, without its
+    set-aside episode, strength below 1."""
+    run = Path(a.run)
+    shared = pd.read_parquet(run / "flags.parquet", columns=["id", "shared_fade"]).drop_duplicates("id").set_index("id")
+    lists = {}
+    for name in ("fading", "early", "rising"):
+        d = pd.read_parquet(run / f"{name}.parquet")
+        if name != "rising":
+            sf = shared["shared_fade"].reindex(d["id"].to_numpy())
+            if sf.isna().any():
+                print(f"{int(sf.isna().sum())} stars of {name}.parquet are not in flags.parquet", file=sys.stderr)
+                return 2
+            before = d["strength"].to_numpy(float)
+            d["strength"], d["strength_by"] = search.strengths(d, sf.to_numpy(bool), a.rule)
+            print(f"{name}: {int((d['strength'] < before - 1e-6).sum())} of {len(d)} stars' strength came from a set-aside "
+                  f"episode; {int((d['strength'] <= 1).sum())} now at 1 or less", flush=True)
+            if "read_order" in d:  # reading order within the list again, the strength now without those episodes
+                order = {k: i for i, k in enumerate(kinds.READ_ORDER)}
+                key = pd.DataFrame({"k": d["kind"].map(order).fillna(len(order)).to_numpy(),
+                                    "c": kinds.explained(d["vari_class"]), "q": d["q_kind"].to_numpy(),
+                                    "f": -d["strength"].to_numpy(), "g": d["phot_g_mean_mag"].to_numpy()})
+                pos = np.lexsort([key[c].to_numpy() for c in ("g", "f", "q", "c", "k")])
+                d = d.iloc[pos].reset_index(drop=True)
+                d["read_order"] = np.sort(d["read_order"].to_numpy())
+        lists[name] = d
+    write_lists(run, lists, pd.read_parquet(run / "flags.parquet"), pd.read_parquet(run / "reference.parquet"))
+    return 0
+
+
 def rank_input_cmd(a):
     """Rewrite a run's rank_input.parquet from its cuts.parquet without fetching catalogue rows again, so that its
     `classified` follows today's `kinds.explained` (a split run whose cuts ran before 2026-12-06 counted every
@@ -1019,6 +1052,11 @@ def main(argv=None):
     m.add_argument("--chunk", type=int, default=50_000, help="source_ids per uploaded query")
     m.add_argument("--workers", type=int, default=4)
     m.set_defaults(func=cuts_cmd)
+    t = sub.add_parser("restrength", help="a flag output's fading and early lists with strength from episodes the "
+                                          "shared-date test did not set aside (search.strengths)")
+    t.add_argument("--run", required=True, help="a flag output (after cuts, rerank or combine)")
+    t.add_argument("--rule", default=str(rule_v3.RULE_DIR))
+    t.set_defaults(func=restrength_cmd)
     i = sub.add_parser("rank-input", help="rewrite a run's rank_input.parquet from its cuts.parquet (today's "
                                           "kinds.explained), without a catalogue query")
     i.add_argument("--run", required=True, help="this machine's flag output, after `cuts`")
