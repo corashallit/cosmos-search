@@ -708,6 +708,39 @@ def test_searched_stars_are_centred_among_stars_of_their_flux_excess():
     assert oc.offset_index(pd.DataFrame({"g_mag": [15.2], "flux_excess": [np.nan]}))[0] == 12 + 21 * 5
 
 
+def test_dwarfs_without_a_flux_ratio_are_left_out_as_mixed(tmp_path):
+    """A few of DR4's catalogue rows have a colour but no (BP + RP) / G. Such a dwarf gets no flux
+    excess and is left out with the mixed stars, even when every dwarf of a small file is like that; only
+    catalogue rows without the ratio column at all stop the step."""
+    script = _script("slow_occurrence")
+    cfg = oc.Config()
+    rng = np.random.default_rng(71)
+    cat, _ = _catalogue(4_000, rng, mixed=0.0)
+    cat["phot_g_mean_mag"] = rng.uniform(13.0, 17.0, len(cat))
+    cat["parallax"] = 10 ** ((cfg.ms_slope * cat["bp_rp"] + 3.0 - cat["phot_g_mean_mag"] + 10) / 5)
+    cat["parallax_error"] = cat["parallax"] / 50
+    assert oc.fgk_dwarf(cat, cfg).all()
+    no_ratio = (cat["source_id"] % 97 == 5) | (cat["source_id"] > 3_990)
+    cat.loc[no_ratio, "flux_ratio"] = np.nan
+    stars = pd.DataFrame({"source_id": cat["source_id"], "g_mag": cat["phot_g_mean_mag"], "slope": 0.0,
+                          "slope_err": 1e-3, "n_visits": 40, "t_first": 1700.0, "t_last": 1700 + 5.5 * YEAR})
+    for d in ("sky", "flat", "summary"):
+        (tmp_path / d).mkdir()
+    cat.to_parquet(tmp_path / "sky" / "aux_L4_0000000.parquet", index=False)
+    cat.drop(columns="flux_ratio").to_parquet(tmp_path / "flat" / "aux_L4_0000000.parquet", index=False)
+    big, small = tmp_path / "summary" / "a.parquet", tmp_path / "summary" / "b.parquet"
+    stars[stars["source_id"] <= 3_990].to_parquet(big, index=False)
+    stars[stars["source_id"] > 3_990].to_parquet(small, index=False)       # every dwarf here lacks a ratio
+    d, scored, left_out = script._population(big, tmp_path / "sky", cfg)
+    lacking = int(no_ratio[cat["source_id"] <= 3_990].sum())
+    assert scored == 3_990 and lacking > 30
+    assert left_out == lacking and len(d) == scored - lacking and np.isfinite(d["flux_excess"]).all()
+    d, scored, left_out = script._population(small, tmp_path / "sky", cfg)
+    assert (scored, len(d), left_out) == (10, 0, 10)
+    with pytest.raises(SystemExit, match="no flux ratio"):
+        script._population(big, tmp_path / "flat", cfg)
+
+
 def test_tallies_add_up():
     cfg = oc.Config()
     rng = np.random.default_rng(32)

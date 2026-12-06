@@ -452,7 +452,10 @@ def _dwarfs(f, aux, cfg, reference=None):
     `aux` (a file or a directory of sky slices, `aux_rows`), in the config's G range, with enough visits and a
     measured trend, measured against `reference`. Rows of a bulk-file summary that are not a fair sample of
     their magnitude (`ref` false) are left out. With a cut on the flux excess in the config, each star's excess
-    is in `flux_excess`."""
+    is in `flux_excess`: NaN for a star whose catalogue row has a colour but no flux ratio (in DR4, rows with a
+    NULL G mean flux beside a G magnitude: under 1 in a million rows), which `unblended` then leaves out with
+    the mixed stars. Only catalogue rows without the ratio column at all stop the step, since a small file's
+    few dwarfs can all lack one."""
     have = set(pq.read_schema(f).names)
     d = pd.read_parquet(f, columns=[c for c in [*STAR_COLUMNS, "ref"] if c in have])
     scored = len(d)
@@ -468,7 +471,7 @@ def _dwarfs(f, aux, cfg, reference=None):
     d = d[ok].reset_index(drop=True)
     if cfg.max_flux_excess is not None:
         ratio = occurrence.flux_ratio(d) if len(d) else np.empty(0)
-        if ratio is None or not np.isfinite(ratio).all():
+        if ratio is None:
             raise SystemExit(f"FGK dwarfs of {f} have no flux ratio in {aux}, which {cfg.name} needs: fetch the "
                              "catalogue rows again with `aux`, or use --config steady-fades-v1")
         d = d.assign(flux_excess=occurrence.flux_excess(d, flux_locus(aux, cfg), cfg) if len(d) else ratio)
