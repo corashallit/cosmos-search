@@ -633,11 +633,13 @@ def flag(a):
 
 
 def write_lists(out, lists, flags, ref):
-    """The lists in their reading order: after `cuts`, the fading and early lists by read_order; before, the
-    fading list by strength and the early one by id. The rising list goes by rise_strength."""
+    """The lists in their reading order: after `cuts`, the fading and early lists by read_order and the rising
+    list by rise_order (`kinds.rank`); before, the fading list by strength, the rising one by rise_strength and
+    the early one by id."""
     for name, d in lists.items():
-        if name != "rising" and "read_order" in d:
-            d = d.sort_values("read_order", kind="stable")
+        order = "rise_order" if name == "rising" else "read_order"
+        if order in d:
+            d = d.sort_values(order, kind="stable")
         else:
             key = {"fading": "strength", "rising": "rise_strength"}.get(name)
             d = d.sort_values(key, ascending=False) if key else d.sort_values("id")
@@ -748,7 +750,7 @@ def combine(a):
 # writes only the stars that come first in the whole run's reading order, small enough to gather for `combine`.
 
 RANK_COLUMNS = ["id", "kind", "classified", "strength", "rise_strength", "phot_g_mean_mag"]
-RANKED = ["q_kind", "n_fade_kind", "n_rise_kind", "read_order"]
+RANKED = ["q_kind", "n_fade_kind", "n_rise_kind", "read_order", "rise_order"]
 
 
 def rerank_cmd(a):
@@ -763,13 +765,12 @@ def rerank_cmd(a):
         return 2
     r = kinds.rank(every, classified=every["classified"].to_numpy(bool))
     r.insert(0, "id", every["id"].to_numpy())
-    r["rise_order"] = (-every["rise_strength"].fillna(-np.inf)).rank(method="first").to_numpy(np.int64) - 1
     mine = r[r["id"].isin(own["id"])]
-    own = own.drop(columns=RANKED + ["rise_order"], errors="ignore").merge(mine, on="id", how="left")
+    own = own.drop(columns=RANKED, errors="ignore").merge(mine, on="id", how="left")
     own.to_parquet(run / "cuts.parquet", index=False)
     lists = {}
     for name in ("fading", "early", "rising"):
-        d = pd.read_parquet(run / f"{name}.parquet").drop(columns=RANKED + ["rise_order"], errors="ignore")
+        d = pd.read_parquet(run / f"{name}.parquet").drop(columns=RANKED, errors="ignore")
         lists[name] = d.merge(mine, on="id", how="left")
     summ = json.loads((run / "cuts_summary.json").read_text())
     f = lists["fading"]
@@ -888,8 +889,7 @@ def cuts_cmd(a):
             summ["fading_by_kind"] = {k: {"listed": len(x), "without_class": int(x["vari_class"].isna().sum()),
                                           "q_kind_below_0.5": int((x["q_kind"] < 0.5).sum())}
                                       for k, x in d.groupby("kind")}
-        if name != "rising":
-            d = d.sort_values("read_order")
+        d = d.sort_values("rise_order" if name == "rising" else "read_order", kind="stable")
         d.to_parquet(run / f"{name}.parquet", index=False)
     summ["above_strength_by_kind"] = kinds.counts(stars)
     summ["above_strength_moving"] = search.tail_moving(flags, m.loc[m["still"], "id"])
@@ -1001,7 +1001,7 @@ def main(argv=None):
     k.add_argument("--inputs", required=True, help="a directory holding every machine's rank_input.parquet")
     k.add_argument("--out", help="write here the lists cut to the first --keep stars of the whole run's order")
     k.add_argument("--keep", type=int, default=200_000,
-                   help="stars of the whole run kept per list (fading and early by read_order, rising by strength)")
+                   help="stars of the whole run kept per list (fading and early by read_order, rising by rise_order)")
     k.add_argument("--keep-ids", help="Parquet whose first column holds ids whose flags rows --out keeps too "
                                       "(e.g. the planted fades' hosts)")
     k.set_defaults(func=rerank_cmd)

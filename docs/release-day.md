@@ -367,6 +367,6 @@ The reading order needs the whole run too: `cuts` ranks each kind's fades agains
 on one machine it would count only that machine's quarter of the sky. So `cuts` also writes rank_input.parquet (six
 numbers per listed star, about 0.5 GB for DR4's whole sky), every machine's goes to one shared folder, and `rerank`
 ranks them all at once and puts the whole run's q_kind, counts and read_order on the machine's own lists. With
-`--out K --keep N` it writes only the stars among the whole run's first N in reading order (rising: by strength), so
+`--out K --keep N` it writes only the stars among the whole run's first N in reading order (rising: `rise_order`, brightenings past their threshold by kind, then strongest first), so
 the four K folders are small enough to gather for `combine`, which then reads in the order one run would have
 (tests/test_slow_summary.py). The full lists stay on each machine (about 600 MB per shard of 16).
