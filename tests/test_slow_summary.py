@@ -805,3 +805,14 @@ def test_a_split_run_reranked_and_combined_reads_in_the_order_of_one_run(tmp_pat
         k: v["q_kind_below_0.5"] for k, v in s1["fading_by_kind"].items()}
     flags = pd.read_parquet(tmp_path / "LC" / "flags.parquet")
     assert set(flags["id"]) == set(two["id"]) | set(rise2["id"]) | set(pd.read_parquet(tmp_path / "LC" / "early.parquet")["id"])
+    # flag already leaves set-aside episodes out of the strength, so restrength changes nothing on today's runs
+    assert ss.main(["restrength", "--run", str(tmp_path / "LC"), "--rule", rule]) == 0
+    again = pd.read_parquet(tmp_path / "LC" / "fading.parquet")
+    assert again["id"].tolist() == two["id"].tolist() and np.allclose(again["strength"], two["strength"])
+
+
+def test_an_episode_the_shared_date_test_set_aside_gives_no_strength():
+    st = pd.DataFrame({"gbin": [3, 3], "s_fade": [50.0, 50.0], "slope_z": [-1.0, -1.0], "s_rep": [np.nan, np.nan]})
+    f, by = search.strengths(st, np.array([False, True]))
+    assert f[0] > 5 and by[0] == "episode"
+    assert f[1] < 1 and by[1] == "trend"

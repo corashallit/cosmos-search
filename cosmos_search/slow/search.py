@@ -181,9 +181,12 @@ def flag(stats, rule_dir=rule_v3.RULE_DIR, shared_flags=None):
     # Episodes past the threshold that the shared-date test set aside (shared_* alone also marks weak changes).
     out["fade_set_aside"] = (stats["s_fade"].to_numpy() > s_th) & out["shared_fade"].to_numpy()
     out["rise_set_aside"] = (s_rise > s_th) & out["shared_rise"].to_numpy()
+    # An episode whose date the shared-date test set aside gives no strength, either way: before 2026-12-06 only
+    # the brightening side left it out, so set-aside dips still ordered the fading list (14% of the first 1,000
+    # sun-like fades of a quarter of DR4's sky) and counted against a mirror that did not hold them.
     s_rise_ns = np.where(out["shared_rise"].to_numpy(), np.nan, s_rise)
     rep_b = stats["s_rep_bright"].to_numpy() if "s_rep_bright" in stats else np.full(len(stats), np.nan)
-    fade_ratios = (stats["s_fade"].to_numpy() / s_th, -slope_z / z_th, stats["s_rep"].to_numpy() / rep_th)
+    fade_ratios = fade_ratios_of(stats, out["shared_fade"].to_numpy(), s_th, z_th, rep_th)
     out["strength"] = _strength(*fade_ratios)
     out["strength_by"] = _strength_by(*fade_ratios)
     out["rise_strength"] = _strength(s_rise_ns / s_th, slope_z / z_th, rep_b / rep_th)
@@ -194,6 +197,21 @@ def flag(stats, rule_dir=rule_v3.RULE_DIR, shared_flags=None):
         if c in stats:
             out[c] = stats[c].to_numpy()
     return out
+
+
+def fade_ratios_of(stats, shared_fade, s_th, z_th, rep_th):
+    """Each fading score over its threshold (episode, trend, repeat), the episode left out where its date is
+    shared with the neighbours'."""
+    s_fade = np.where(np.asarray(shared_fade, bool), np.nan, stats["s_fade"].to_numpy(float))
+    return s_fade / s_th, -stats["slope_z"].to_numpy(float) / z_th, stats["s_rep"].to_numpy(float) / rep_th
+
+
+def strengths(stats, shared_fade, rule_dir=rule_v3.RULE_DIR):
+    """strength and strength_by as `flag` gives them, from a list's own columns (gbin, s_fade, slope_z, s_rep)."""
+    thr, thr_p, _ = rule_v3.load(rule_dir)
+    s_th, z_th, rep_th = thresholds_for(stats["gbin"], thr, thr_p)
+    r = fade_ratios_of(stats, shared_fade, s_th, z_th, rep_th)
+    return _strength(*r), _strength_by(*r)
 
 
 def _strength_by(*ratios):
