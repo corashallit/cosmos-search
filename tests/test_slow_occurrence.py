@@ -709,7 +709,7 @@ def test_searched_stars_are_centred_among_stars_of_their_flux_excess():
 
 
 def test_dwarfs_without_a_flux_ratio_are_left_out_as_mixed(tmp_path):
-    """About 1 in 10,000 of DR4's catalogue rows has a colour but no (BP + RP) / G. Such a dwarf gets no flux
+    """A few of DR4's catalogue rows have a colour but no (BP + RP) / G. Such a dwarf gets no flux
     excess and is left out with the mixed stars, even when every dwarf of a small file is like that; only
     catalogue rows without the ratio column at all stop the step."""
     script = _script("slow_occurrence")

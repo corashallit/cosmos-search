@@ -449,9 +449,10 @@ def _dwarfs(f, aux, cfg, reference=None):
     `aux` (a file or a directory of sky slices, `aux_rows`), in the config's G range, with enough visits and a
     measured trend, measured against `reference`. Rows of a bulk-file summary that are not a fair sample of
     their magnitude (`ref` false) are left out. With a cut on the flux excess in the config, each star's excess
-    is in `flux_excess`: NaN for a star whose catalogue row has a colour but no flux ratio (about 1 in 10,000
-    of DR4's), which `unblended` then leaves out with the mixed stars. Only catalogue rows without the ratio
-    column at all stop the step, since a small file's few dwarfs can all lack one."""
+    is in `flux_excess`: NaN for a star whose catalogue row has a colour but no flux ratio (in DR4, rows with a
+    NULL G mean flux beside a G magnitude: under 1 in a million rows), which `unblended` then leaves out with
+    the mixed stars. Only catalogue rows without the ratio column at all stop the step, since a small file's
+    few dwarfs can all lack one."""
     have = set(pq.read_schema(f).names)
     d = pd.read_parquet(f, columns=[c for c in [*STAR_COLUMNS, "ref"] if c in have])
     scored = len(d)
