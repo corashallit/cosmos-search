@@ -758,6 +758,7 @@ def rerank_cmd(a):
     own = pd.read_parquet(run / "cuts.parquet")
     parts = [pd.read_parquet(f, columns=RANK_COLUMNS) for f in sorted(Path(a.inputs).glob("*.parquet"))]
     every = pd.concat(parts, ignore_index=True).drop_duplicates("id").reset_index(drop=True)
+    del parts
     missing = int((~own["id"].isin(every["id"])).sum())
     if missing:
         print(f"{missing} of this run's {len(own)} ranked stars are in no file of --inputs: is its own "
@@ -766,6 +767,8 @@ def rerank_cmd(a):
     r = kinds.rank(every, classified=every["classified"].to_numpy(bool))
     r.insert(0, "id", every["id"].to_numpy())
     mine = r[r["id"].isin(own["id"])]
+    ranked_over = len(every)
+    del every, r  # the whole sky's stars, not needed beside this run's lists
     own = own.drop(columns=RANKED, errors="ignore").merge(mine, on="id", how="left")
     own.to_parquet(run / "cuts.parquet", index=False)
     lists = {}
@@ -776,11 +779,11 @@ def rerank_cmd(a):
     f = lists["fading"]
     summ["fading_by_kind"] = {k: {**summ.get("fading_by_kind", {}).get(k, {}),
                                   "q_kind_below_0.5": int((x["q_kind"] < 0.5).sum())} for k, x in f.groupby("kind")}
-    summ["ranked_over"] = len(every)
+    summ["ranked_over"] = ranked_over
     (run / "cuts_summary.json").write_text(json.dumps(summ, indent=1))
     flags, ref = pd.read_parquet(run / "flags.parquet"), pd.read_parquet(run / "reference.parquet")
     write_lists(run, lists, flags, ref)
-    print(f"{len(own)} stars ranked among {len(every)}", flush=True)
+    print(f"{len(own)} stars ranked among {ranked_over}", flush=True)
     if not a.out:
         return 0
     out = Path(a.out)

@@ -113,27 +113,34 @@ def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_me
     classified: boolean array, stars with a variability class (read after the others of their kind)."""
     f = np.nan_to_num(stars[fade].to_numpy(float), nan=-np.inf, neginf=-np.inf)
     r = np.nan_to_num(stars[rise].to_numpy(float), nan=-np.inf, neginf=-np.inf)
-    k = stars[kind].to_numpy()
-    q = mirror.stratified_knockoff_q(f, r, k)
+    # Kinds as integer codes: the whole-sky rank of DR4 (29 million stars) peaked past 8 GB holding one string
+    # object per star (2026-12-06). The strata, and so q, are the same.
+    code, names = pd.factorize(stars[kind], use_na_sentinel=False)
+    code = code.astype(np.int16)
+    q = mirror.stratified_knockoff_q(f, r, code)
     out = pd.DataFrame({"q_kind": q}, index=stars.index)
     w = mirror.competition(f, r)
     n_f, n_r = np.zeros(len(stars), np.int64), np.zeros(len(stars), np.int64)
-    for name in pd.unique(k):
-        m = k == name
+    for i in range(len(names)):
+        m = code == i
         pos, neg = np.sort(w[m & (w > 0)]), np.sort(-w[m & (w < 0)])
         mine = np.abs(w[m])
         n_f[m] = len(pos) - np.searchsorted(pos, mine, "left")
         n_r[m] = len(neg) - np.searchsorted(neg, mine, "left")
+    del w
     out["n_fade_kind"], out["n_rise_kind"] = n_f, n_r
     order = {name: i for i, name in enumerate(READ_ORDER)}
-    key = pd.DataFrame({"kind": [order.get(x, len(order)) for x in k],
-                        "classified": np.zeros(len(stars), bool) if classified is None else np.asarray(classified, bool),
-                        "q": q, "g": stars[g].to_numpy(float) if g in stars else 0.0}, index=stars.index)
-    pos = key.sort_values(["kind", "classified", "q", "g"], kind="stable").index
-    out["read_order"] = pd.Series(np.arange(len(stars)), index=pos).reindex(stars.index).to_numpy()
-    key["weak"], key["minus_rise"] = ~(r > 1), -r
-    pos = key.sort_values(["weak", "kind", "classified", "minus_rise"], kind="stable").index
-    out["rise_order"] = pd.Series(np.arange(len(stars)), index=pos).reindex(stars.index).to_numpy()
+    kind_key = np.array([order.get(x, len(order)) for x in names], np.int16)[code]
+    cls = np.zeros(len(stars), bool) if classified is None else np.asarray(classified, bool)
+    g = stars[g].to_numpy(float) if g in stars else np.zeros(len(stars))
+
+    def place(*keys):  # position in a stable sort by keys, the first key leading
+        order, at = np.lexsort(keys[::-1]), np.empty(len(stars), np.int64)
+        at[order] = np.arange(len(stars))
+        return at
+
+    out["read_order"] = place(kind_key, cls, q, g)
+    out["rise_order"] = place(~(r > 1), kind_key, cls, -r)
     return out
 
 
