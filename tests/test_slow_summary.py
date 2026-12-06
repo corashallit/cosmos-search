@@ -587,6 +587,9 @@ def test_pass_flag_and_cuts_end_to_end(tmp_path):
                          "phot_rp_n_blended_transits": 0, "best_class_name": None})
     gaia.loc[gaia["source_id"] == 121, "best_class_name"] = "RS"
     gaia.to_parquet(tmp_path / "gaia.parquet", index=False)
+    gaia.iloc[1:].to_parquet(tmp_path / "short.parquet", index=False)
+    with pytest.raises(SystemExit, match="no row for 1 of"):
+        ss.main(["cuts", "--run", str(lists), "--gaia", str(tmp_path / "short.parquet")])
     assert ss.main(["cuts", "--run", str(lists), "--gaia", str(tmp_path / "gaia.parquet")]) == 0
     fading = pd.read_parquet(lists / "fading.parquet")
     assert not fading["still"].any()

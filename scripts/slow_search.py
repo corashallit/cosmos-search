@@ -805,10 +805,17 @@ CUT_COLUMNS = ("astrometric_params_solved", *search.MOTION_COLUMNS, "phot_g_mean
 
 def star_rows(a, ids):
     """Catalogue rows (CUT_COLUMNS, DR3's names) of the listed stars: from the archive (`releases.fetch_star_rows`,
-    which knows each release's tables), or from --gaia, a Parquet file of rows fetched before."""
+    which knows each release's tables), or from --gaia, a Parquet file (or directory of them) of rows fetched
+    before. --gaia must hold a row for every listed star: one it lacks would get no parallax, kind or class and
+    be read as a star without astrometry (rows fetched from a flag without the other machines' events of a split
+    pass lacked 0.4% of the final list, 2026-12-06)."""
     if a.gaia:
         g = pd.read_parquet(a.gaia)
         g = g[g["source_id"].isin(ids)].drop_duplicates("source_id").reset_index(drop=True)
+        missing = np.setdiff1d(np.asarray(ids, np.int64), g["source_id"].to_numpy(np.int64))
+        if len(missing):
+            raise SystemExit(f"--gaia has no row for {len(missing)} of {len(np.unique(ids))} listed stars "
+                             f"(e.g. {missing[:3].tolist()}): fetch them first")
         for c in CUT_COLUMNS:
             if c not in g:
                 g[c] = None if c == "best_class_name" else np.nan
