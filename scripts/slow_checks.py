@@ -3,7 +3,7 @@
     python scripts/slow_checks.py --fading R/fading.parquet --out R/checks [--n 100] [--schema gaiadr4] [--max-g 17]
         [--skip-class ECL] [--skip-still] [--skip-band] [--workers 6] [--lightcurves R/lightcurves [--lightcurves D]]
         [--surveys ztf,skymapper,noirlab[,asassn] | none] [--atlas-n 24] [--no-tess]
-        [--ids D/reviewed.csv [--ids-where shortlisted]]
+        [--ids D/reviewed.csv [--ids-where shortlisted]] [--resume]
     python scripts/slow_checks.py --fading R/fading.parquet --out R/checks --atlas-only --atlas-n 100
         [--ids D/reviewed.csv --ids-where shortlisted]
 
@@ -49,6 +49,10 @@ cache. A request that failed is in the star's `atlas_error`, apart from `errors`
 of their stars that ATLAS covers and has not answered yet (a failed request counts as not answered), and rewrites
 the same two files after each answer. That is the way to go on after a stop, and to send a review's shortlist.
 
+--resume carries on a run that stopped (a background job's time limit, a reclaimed machine): the files are
+written every SAVE_EVERY stars, and with --resume the stars already in checks.csv are kept and not fetched again.
+At about 27 s a star (IRSA's limit on calls at once), 10^3 stars take most of a day.
+
 --ids FILE keeps a run to the stars in a CSV's source_id column (all of them unless --n is given), and
 --ids-where COLUMN to its rows where that column is true: `--atlas-only --ids D/reviewed.csv --ids-where
 shortlisted` sends ATLAS the stars the review put on the shortlist (`slow_review.py table`), strongest first.
@@ -87,6 +91,7 @@ _mirror = None
 
 GAIA_COLS = ("ra", "dec", "pmra", "pmdec", "parallax", "parallax_error", "ref_epoch", "phot_g_mean_mag", "bp_rp", "ruwe",
              "ipd_frac_multi_peak", "phot_bp_rp_excess_factor", "best_class_name", "best_class_score")
+SAVE_EVERY = 20  # stars checked between writes of every file, so a stopped run loses little (--resume)
 RELEASE_OF = {"gaiadr3": "dr3", "gaiadr4": "dr4"}
 
 
@@ -434,6 +439,8 @@ def main(argv=None):
     ap.add_argument("--ids-where", help="with --ids: only its rows where this column is true (shortlisted, for "
                                         "the D/reviewed.csv of slow_review.py table)")
     ap.add_argument("--no-tess", action="store_true", help="leave out the TESS variability of bright stars")
+    ap.add_argument("--resume", action="store_true",
+                    help="keep the stars already in --out's checks.csv and check only the others")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -527,10 +534,29 @@ def first_checks(a, out, fading, names, rows, lc_of, save):
                   "through DataLink and add that directory as a second --lightcurves, or use --max-g.", flush=True)
 
     wise_all, ztf_all, tess_all = [], [], []
-    t0 = time.time()
+    todo = cand
+    if a.resume and (out / "checks.csv").exists():
+        _, old, lc_old = written(out, fading, a.schema)
+        done = {int(r["source_id"]) for r in old}
+        rows.extend(r for r in old if int(r["source_id"]) in set(cand["source_id"].astype("int64")))
+        lc_of.update({k: v for k, v in lc_old.items() if k in done})
+        for name, acc in (("neowise", wise_all), ("ztf", ztf_all), ("tess", tess_all)):
+            if (out / f"{name}.parquet").exists():
+                acc.append(pd.read_parquet(out / f"{name}.parquet"))
+        todo = cand[~cand["source_id"].astype("int64").isin(done)]
+        print(f"--resume: {len(cand) - len(todo)} of {len(cand)} stars already checked in {out}", flush=True)
+
+    def save_all():
+        res = save()
+        for name, acc in (("neowise", wise_all), ("ztf", ztf_all), ("tess", tess_all)):
+            if acc:
+                write(pd.concat(acc, ignore_index=True), out / f"{name}.parquet")
+        return res
+
+    t0, n_new = time.time(), 0
     with ThreadPoolExecutor(a.workers) as ex:
         futs = {ex.submit(check_one, r, irsa, g_of.get(r.source_id), names, a.schema, not a.no_tess): r
-                for r in cand.itertuples(index=False)}
+                for r in todo.itertuples(index=False)}
         for fut in as_completed(futs):
             r = futs[fut]
             row, w, z, lc, sectors = fut.result()
@@ -545,14 +571,12 @@ def first_checks(a, out, fading, names, rows, lc_of, save):
             if sectors is not None and len(sectors):
                 tess_all.append(sectors)
             print(r.source_id, r.by, f"G {r.phot_g_mean_mag:.1f}", r.best_class_name, row["errors"] or "", flush=True)
-    res = save()
-    write(pd.concat(wise_all, ignore_index=True), out / "neowise.parquet")
-    if ztf_all:
-        write(pd.concat(ztf_all, ignore_index=True), out / "ztf.parquet")
-    if tess_all:
-        write(pd.concat(tess_all, ignore_index=True), out / "tess.parquet")
+            n_new += 1
+            if n_new % SAVE_EVERY == 0:
+                save_all()
+    res = save_all()
     el = time.time() - t0
-    print(f"{len(res)} stars in {el:.0f} s ({el / max(len(res), 1):.1f} s per star with {a.workers} at once; "
+    print(f"{n_new} stars in {el:.0f} s ({el / max(n_new, 1):.1f} s per star with {a.workers} at once; "
           f"per fetch: NEOWISE median {res['neowise_s'].median():.0f} s, ZTF median "
           f"{res['ztf_s'].median() if 'ztf_s' in res else float('nan'):.0f} s); "
           f"fetch errors on {int((res['errors'] != '').sum())}")

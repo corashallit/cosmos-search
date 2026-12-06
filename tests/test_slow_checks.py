@@ -296,3 +296,28 @@ def test_a_run_can_be_kept_to_the_stars_a_review_shortlisted(run):
     assert pd.read_csv(run.out / "checks.csv")["source_id"].tolist() == [2, 4]
     with pytest.raises(SystemExit):
         run.sc.main(run.args + ["--ids-where", "shortlisted"])
+
+
+def test_a_stopped_run_resumes_without_checking_a_star_twice(run, monkeypatch):
+    args = run.args + ["--surveys", "skymapper", "--n", "5"]
+    monkeypatch.setattr(run.sc, "SAVE_EVERY", 2)
+    real = run.sc.check_one
+
+    def stops_at_the_fourth(r, *a, **k):
+        if len([c for c in run.calls if c[0] == "checks"]) == 3:
+            raise KeyboardInterrupt                            # a background job's time limit
+        return real(r, *a, **k)
+
+    monkeypatch.setattr(run.sc, "check_one", stops_at_the_fourth)
+    with pytest.raises(KeyboardInterrupt):
+        run.sc.main(args + ["--workers", "1"])
+    kept = pd.read_csv(run.out / "checks.csv")["source_id"].tolist()
+    assert len(kept) == 2                                      # written after every second star
+    monkeypatch.setattr(run.sc, "check_one", real)
+    run.calls.clear()
+    run.sc.main(args + ["--workers", "1", "--resume"])
+    assert sorted(c[1] for c in run.calls if c[0] == "checks") == sorted(set(range(1, 6)) - set(kept))
+    res = pd.read_csv(run.out / "checks.csv")
+    assert sorted(res["source_id"]) == [1, 2, 3, 4, 5]
+    assert sorted(pd.read_parquet(run.out / "neowise.parquet")["source_id"]) == [1, 2, 3, 4, 5]
+    assert set(pd.read_parquet(run.out / "surveys.parquet")["source_id"]) == {1, 2, 3, 4, 5}
