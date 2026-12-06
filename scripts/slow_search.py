@@ -5,12 +5,16 @@
         --check-against prereg/rules/slow-v3
     python scripts/slow_search.py pass --out R --rule RULE --dr4-bulk [--shard i/n] [--durable DIR]
     python scripts/slow_search.py flag --run R --rule RULE --out L
-    # a pass split over machines (--shard), each with its own R: events, then flag and combine
-    python scripts/slow_search.py events --run R --out EV --tag A          # on each machine, EV shared by all
-    python scripts/slow_search.py flag --run R --rule RULE --events EV --out L_A
-    python scripts/slow_search.py combine --runs L_A L_B L_C L_D --out L
     python scripts/slow_search.py cuts --run L
     python scripts/slow_checks.py --fading L/fading.parquet --out L/checks --skip-still --skip-band --skip-class ECL
+
+A pass split over machines (--shard), each keeping its own R, replaces flag and cuts with (machine A shown):
+
+    python scripts/slow_search.py events --run R --out EV --tag A      # EV: every machine's events, shared
+    python scripts/slow_search.py flag --run R --rule RULE --events EV --out L_A
+    python scripts/slow_search.py cuts --run L_A                       # copy L_A/rank_input.parquet into RANKS
+    python scripts/slow_search.py rerank --run L_A --inputs RANKS --out K_A
+    python scripts/slow_search.py combine --runs K_A K_B K_C K_D --out L   # on one machine, the K_X gathered
 
 `pass`: one pass over light curves, scoring every star in them. Inputs: DR4's bulk files on ESA's CDN (--dr4-bulk;
 each is downloaded, read and deleted), DR4's tiles on the DZA mirror (--dza, the same, with only --dza-downloads
@@ -629,10 +633,15 @@ def flag(a):
 
 
 def write_lists(out, lists, flags, ref):
+    """The lists in their reading order: after `cuts`, the fading and early lists by read_order; before, the
+    fading list by strength and the early one by id. The rising list goes by rise_strength."""
     for name, d in lists.items():
-        key = {"fading": "strength", "rising": "rise_strength"}.get(name)
-        (d.sort_values(key, ascending=False) if key else d.sort_values("id")).to_parquet(out / f"{name}.parquet",
-                                                                                          index=False)
+        if name != "rising" and "read_order" in d:
+            d = d.sort_values("read_order", kind="stable")
+        else:
+            key = {"fading": "strength", "rising": "rise_strength"}.get(name)
+            d = d.sort_values(key, ascending=False) if key else d.sort_values("id")
+        d.to_parquet(out / f"{name}.parquet", index=False)
     flags.to_parquet(out / "flags.parquet", index=False)
     ref.to_parquet(out / "reference.parquet", index=False)
 
@@ -721,6 +730,70 @@ def combine(a):
 
     write_summary(out, summs[0]["rule"], int(sum(c["stars"] for c in counts)), sum(c["by_gbin"] for c in counts),
                   total, add("g"), add("colour"), add("excess"), add("listed"))
+    if all((r / "cuts_summary.json").exists() for r in runs):   # after `cuts` and `rerank` on every machine
+        pd.concat([pd.read_parquet(r / "cuts.parquet") for r in runs], ignore_index=True).to_parquet(
+            out / "cuts.parquet", index=False)
+        cs = {}
+        for r in runs:
+            _add(cs, json.loads((r / "cuts_summary.json").read_text()))
+        (out / "cuts_summary.json").write_text(json.dumps(cs, indent=1))
+    return 0
+
+
+# -- the reading order of a split run --------------------------------------------------------------------------
+# `cuts` ranks the stars it looks up (`kinds.rank`): q_kind counts each kind's brightenings against its fades over
+# every listed star, so on one machine of a split pass it sees only that machine's sky. Each machine's `cuts`
+# also writes rank_input.parquet (a few numbers per listed star); `rerank`, given every machine's, ranks them all
+# at once and puts the whole run's q_kind, counts and read_order on the machine's own lists, then with --keep
+# writes only the stars that come first in the whole run's reading order, small enough to gather for `combine`.
+
+RANK_COLUMNS = ["id", "kind", "classified", "strength", "rise_strength", "phot_g_mean_mag"]
+RANKED = ["q_kind", "n_fade_kind", "n_rise_kind", "read_order"]
+
+
+def rerank_cmd(a):
+    run = Path(a.run)
+    own = pd.read_parquet(run / "cuts.parquet")
+    parts = [pd.read_parquet(f, columns=RANK_COLUMNS) for f in sorted(Path(a.inputs).glob("*.parquet"))]
+    every = pd.concat(parts, ignore_index=True).drop_duplicates("id").reset_index(drop=True)
+    missing = int((~own["id"].isin(every["id"])).sum())
+    if missing:
+        print(f"{missing} of this run's {len(own)} ranked stars are in no file of --inputs: is its own "
+              f"rank_input.parquet there?", file=sys.stderr)
+        return 2
+    r = kinds.rank(every, classified=every["classified"].to_numpy(bool))
+    r.insert(0, "id", every["id"].to_numpy())
+    r["rise_order"] = (-every["rise_strength"].fillna(-np.inf)).rank(method="first").to_numpy(np.int64) - 1
+    mine = r[r["id"].isin(own["id"])]
+    own = own.drop(columns=RANKED + ["rise_order"], errors="ignore").merge(mine, on="id", how="left")
+    own.to_parquet(run / "cuts.parquet", index=False)
+    lists = {}
+    for name in ("fading", "early", "rising"):
+        d = pd.read_parquet(run / f"{name}.parquet").drop(columns=RANKED + ["rise_order"], errors="ignore")
+        lists[name] = d.merge(mine, on="id", how="left")
+    summ = json.loads((run / "cuts_summary.json").read_text())
+    f = lists["fading"]
+    summ["fading_by_kind"] = {k: {**summ.get("fading_by_kind", {}).get(k, {}),
+                                  "q_kind_below_0.5": int((x["q_kind"] < 0.5).sum())} for k, x in f.groupby("kind")}
+    summ["ranked_over"] = len(every)
+    (run / "cuts_summary.json").write_text(json.dumps(summ, indent=1))
+    flags, ref = pd.read_parquet(run / "flags.parquet"), pd.read_parquet(run / "reference.parquet")
+    write_lists(run, lists, flags, ref)
+    print(f"{len(own)} stars ranked among {len(every)}", flush=True)
+    if not a.out:
+        return 0
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    kept = {name: d[d["rise_order" if name == "rising" else "read_order"] < a.keep] for name, d in lists.items()}
+    ids = set().union(*(set(d["id"]) for d in kept.values()))
+    if a.keep_ids:
+        ids |= set(pd.read_parquet(a.keep_ids).iloc[:, 0].to_numpy(np.int64).tolist())
+    write_lists(out, kept, flags[flags["id"].isin(ids)], ref)
+    own[own["id"].isin(ids)].to_parquet(out / "cuts.parquet", index=False)
+    for name in ("summary.json", "counts.npz", "cuts_summary.json"):
+        (out / name).write_bytes((run / name).read_bytes())
+    print(f"kept {', '.join(f'{len(d)} {k}' for k, d in kept.items())}; flags.parquet holds {flags['id'].isin(ids).sum()} "
+          f"of {len(flags)} rows", flush=True)
     return 0
 
 
@@ -787,6 +860,9 @@ def cuts_cmd(a):
     stars = listed[["id", "strength", "rise_strength"]].assign(kind=m["kind"].to_numpy(),
                                                               phot_g_mean_mag=g["phot_g_mean_mag"].to_numpy())
     m = pd.concat([m, kinds.rank(stars, classified=m["vari_class"].notna().to_numpy())], axis=1)
+    stars.assign(classified=m["vari_class"].notna().to_numpy())[RANK_COLUMNS].astype(
+        {"strength": np.float32, "rise_strength": np.float32, "phot_g_mean_mag": np.float32}).to_parquet(
+        run / "rank_input.parquet", index=False)
     m.to_parquet(run / "cuts.parquet", index=False)
     print(f"{found} of {len(listed)} stars' catalogue rows in {time.time() - t0:.0f} s; still {int(m['still'].sum())}",
           flush=True)
@@ -913,6 +989,15 @@ def main(argv=None):
     m.add_argument("--chunk", type=int, default=50_000, help="source_ids per uploaded query")
     m.add_argument("--workers", type=int, default=4)
     m.set_defaults(func=cuts_cmd)
+    k = sub.add_parser("rerank", help="the reading order of a split run, from every machine's rank_input.parquet")
+    k.add_argument("--run", required=True, help="this machine's flag output, after `cuts`")
+    k.add_argument("--inputs", required=True, help="a directory holding every machine's rank_input.parquet")
+    k.add_argument("--out", help="write here the lists cut to the first --keep stars of the whole run's order")
+    k.add_argument("--keep", type=int, default=200_000,
+                   help="stars of the whole run kept per list (fading and early by read_order, rising by strength)")
+    k.add_argument("--keep-ids", help="Parquet whose first column holds ids whose flags rows --out keeps too "
+                                      "(e.g. the planted fades' hosts)")
+    k.set_defaults(func=rerank_cmd)
     a = ap.parse_args(argv)
     if a.cmd == "pass" and sum(bool(x) for x in (a.lightcurves, a.dr3_bulk, a.dr4_bulk, a.dr4_files, a.dza)) != 1:
         ap.error("pass needs one of --dr4-bulk, --dr4-files, --dza, --dr3-bulk or --lightcurves")

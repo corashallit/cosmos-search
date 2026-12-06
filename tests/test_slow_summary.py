@@ -713,3 +713,76 @@ def test_a_split_pass_flagged_with_events_and_combined_gives_the_lists_of_one_ru
     ref = pd.read_parquet(two / "reference.parquet")
     assert not ref.duplicated(ss.REF_KEYS).any() and len(ref) <= len(pd.read_parquet(tmp_path / "L0" / "reference.parquet")) + len(pd.read_parquet(tmp_path / "L1" / "reference.parquet"))
     assert ss.main(["combine", "--runs", str(tmp_path / "L0"), str(tmp_path / "L0"), "--out", str(tmp_path / "X")]) == 1
+
+
+def test_a_split_run_reranked_and_combined_reads_in_the_order_of_one_run(tmp_path):
+    """cuts on each machine, rerank with every machine's rank inputs, keep the first stars, combine: the same
+    q_kind for every star and the same reading order as cuts over one run."""
+    import json
+    import shutil
+
+    import pyarrow.parquet as pq
+
+    ss = _script("slow_search")
+    rng = np.random.default_rng(29)
+    flux = 10 ** ((25.6874 - 14.2) / 2.5)
+    lcdir = tmp_path / "lc"
+    lcdir.mkdir()
+    shapes_ = ("noise",) * 60 + ("fade", "dip", "rise", "fade", "noise", "rise", "dip")
+    for k in range(2):
+        pq.write_table(lightcurves(rng, shapes_, flux=flux, sid0=1 + k * 1000), lcdir / f"part{k}.parquet")
+        (tmp_path / f"lc{k}").mkdir()
+        (tmp_path / f"lc{k}" / f"part{k}.parquet").symlink_to(lcdir / f"part{k}.parquet")
+    rule = str(rule_v3.RULE_DIR)
+    for name, src in (("run", lcdir), ("run0", tmp_path / "lc0"), ("run1", tmp_path / "lc1")):
+        assert ss.main(["pass", "--out", str(tmp_path / name), "--lightcurves", str(src), "--rule", rule,
+                        "--workers", "1"]) == 0
+    for k in range(2):
+        assert ss.main(["events", "--run", str(tmp_path / f"run{k}"), "--out", str(tmp_path / "EV")]) == 0
+    assert ss.main(["flag", "--run", str(tmp_path / "run"), "--out", str(tmp_path / "L")]) == 0
+    for k in range(2):
+        assert ss.main(["flag", "--run", str(tmp_path / f"run{k}"), "--events", str(tmp_path / "EV"),
+                        "--out", str(tmp_path / f"L{k}")]) == 0
+    ids = pd.read_parquet(tmp_path / "L" / "flags.parquet")["id"].to_numpy()
+    # kinds that differ across the two machines, so that each machine alone would rank its stars differently
+    gaia = pd.DataFrame({"source_id": ids, "parallax": 5.0, "parallax_error": 0.02, "pmra": 10.0,
+                         "pmra_error": 0.02, "pmdec": -5.0, "pmdec_error": 0.02, "pmra_pmdec_corr": 0.0,
+                         "parallax_pmra_corr": 0.0, "parallax_pmdec_corr": 0.0,
+                         "phot_g_mean_mag": 14.2 + 0.01 * np.arange(len(ids)), "bp_rp": 0.9, "phot_bp_n_obs": 40,
+                         "phot_rp_n_obs": 40, "phot_bp_n_blended_transits": 0, "phot_rp_n_blended_transits": 0,
+                         "best_class_name": None})
+    gaia.loc[gaia.index % 3 == 0, "bp_rp"] = 2.6
+    gaia.to_parquet(tmp_path / "gaia.parquet", index=False)
+    ranks = tmp_path / "RANKS"
+    ranks.mkdir()
+    for d in ("L", "L0", "L1"):
+        assert ss.main(["cuts", "--run", str(tmp_path / d), "--gaia", str(tmp_path / "gaia.parquet")]) == 0
+        if d != "L":
+            shutil.copy(tmp_path / d / "rank_input.parquet", ranks / f"rank-{d}.parquet")
+    (tmp_path / "R1").mkdir()
+    shutil.copy(ranks / "rank-L1.parquet", tmp_path / "R1")
+    assert ss.main(["rerank", "--run", str(tmp_path / "L0"), "--inputs", str(tmp_path / "R1")]) == 1   # L0 is missing
+    local = pd.concat([pd.read_parquet(tmp_path / f"L{k}" / "cuts.parquet") for k in range(2)]).set_index("id")
+    for k in range(2):
+        assert ss.main(["rerank", "--run", str(tmp_path / f"L{k}"), "--inputs", str(ranks),
+                        "--out", str(tmp_path / f"K{k}"), "--keep", "5"]) == 0
+    assert ss.main(["combine", "--runs", str(tmp_path / "K0"), str(tmp_path / "K1"), "--out", str(tmp_path / "LC")]) == 0
+    one = pd.read_parquet(tmp_path / "L" / "fading.parquet")
+    two = pd.read_parquet(tmp_path / "LC" / "fading.parquet")
+    assert len(two) == min(5, len(one)) and two["id"].tolist() == one["id"].tolist()[:len(two)]
+    assert (two["read_order"].to_numpy() == one["read_order"].to_numpy()[:len(two)]).all()
+    full = pd.concat([pd.read_parquet(tmp_path / f"L{k}" / "cuts.parquet") for k in range(2)]).set_index("id")
+    c1 = pd.read_parquet(tmp_path / "L" / "cuts.parquet").set_index("id")
+    assert set(full.index) == set(c1.index) and len(one) > 5
+    assert (local["q_kind"].loc[c1.index] != c1["q_kind"]).any()   # each machine alone counts differently
+    for c in ("q_kind", "n_fade_kind", "n_rise_kind", "read_order"):
+        assert (full[c].loc[c1.index].to_numpy() == c1[c].to_numpy()).all(), c
+    rise1, rise2 = pd.read_parquet(tmp_path / "L" / "rising.parquet"), pd.read_parquet(tmp_path / "LC" / "rising.parquet")
+    assert rise2["id"].tolist() == rise1["id"].tolist()[:len(rise2)] and len(rise2) == min(5, len(rise1))
+    s1 = json.loads((tmp_path / "L" / "cuts_summary.json").read_text())
+    s2 = json.loads((tmp_path / "LC" / "cuts_summary.json").read_text())
+    assert s2["looked_up"] == s1["looked_up"] and s2["above_strength_by_kind"] == s1["above_strength_by_kind"]
+    assert {k: v["q_kind_below_0.5"] for k, v in s2["fading_by_kind"].items()} == {
+        k: v["q_kind_below_0.5"] for k, v in s1["fading_by_kind"].items()}
+    flags = pd.read_parquet(tmp_path / "LC" / "flags.parquet")
+    assert set(flags["id"]) == set(two["id"]) | set(rise2["id"]) | set(pd.read_parquet(tmp_path / "LC" / "early.parquet")["id"])
