@@ -369,4 +369,6 @@ numbers per listed star, about 0.5 GB for DR4's whole sky), every machine's goes
 ranks them all at once and puts the whole run's q_kind, counts and read_order on the machine's own lists. With
 `--out K --keep N` it writes only the stars among the whole run's first N in reading order (rising: `rise_order`, brightenings past their threshold by kind, then strongest first), so
 the four K folders are small enough to gather for `combine`, which then reads in the order one run would have
-(tests/test_slow_summary.py). The full lists stay on each machine (about 600 MB per shard of 16).
+(tests/test_slow_summary.py). The full lists stay on each machine (about 600 MB per shard of 16). DR4's class SOLARLIKE
+explains no fade (`kinds.explained`, 2026-12-06): a run whose cuts counted it rewrites its rank input with
+`slow_search.py rank-input --run L` before `rerank`.

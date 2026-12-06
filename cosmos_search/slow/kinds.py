@@ -15,8 +15,12 @@ strength 1 to 3, far down such a list. So the list is read by kind of star inste
   brightening strength, and for a star that is not changing either is as likely to be the larger, so the stars of a
   kind whose brightening wins estimate how many of its fades are chance or ordinary variability
   (`stats.mirror.stratified_knockoff_q`). `q_kind` is that estimated share among the kind's fades at least as
-  strong as this one. On DR3 dwarfs brighten as often as they fade, so most have q_kind near 1 and the order
-  within a kind falls back on brightness: a bright star with a good parallax is the cheapest to check.
+  strong as this one. On DR3 dwarfs brighten as often as they fade, so most have q_kind near 1; on DR4's whole
+  sky the dwarfs' weak fades outnumber their weak brightenings (1.78 million against 0.91 million past a
+  threshold), and since a q-value is the smallest share at or below a star's own strength, every one of the 1.3
+  million FGK dwarfs on the fading list then has the same q_kind, 0.421. Either way the order within a kind
+  falls back on strength, then brightness. Brightness alone (before 2026-12-06) put saturated G 4 to 9 stars
+  just past a threshold first, and kept only stars brighter than G 15 among the whole sky's first 200,000.
 
 Stars with a flux excess are a kind of their own because the comparison above fails for them, in three ways
 measured on DR3's Andromeda field (2026-11-11; the kind holds 7.6% of the stars with G < 19):
@@ -37,8 +41,15 @@ within this kind q_kind is not a share of chance fades. They stay on the lists a
 of moving star. A star with an excess below zero (BP and RP light missing for its G) brightens instead; the
 reference centres those and they fill the lists no faster than other stars, so they keep their kind.
 
-Reading order: kinds in READ_ORDER (ordinary dwarfs with good parallaxes first), stars with a variability class
-after those without, then q_kind, then brightest first.
+Reading order: kinds in READ_ORDER (ordinary dwarfs with good parallaxes first), stars whose variability class
+explains a fade (`explained`) after the others, then q_kind, then strongest, then brightest first.
+
+Which classes explain a fade. DR4 gives the class SOLARLIKE (rotation and activity of sun-like stars) to 54% of
+the FGK dwarfs on the fading list (161,199 of 300,585 in a quarter of the sky, 2026-12-06), and to both of the
+stars that stood out when the first DR4 light curves were read by hand (2088657787353103872 and
+5329144847657395968, which faded 29% and kept fading): it names the population this search reads, and says
+nothing about a fade over years. So SOLARLIKE explains nothing here and its stars are read with the unclassified
+ones. Every other class (eclipsing binaries, pulsators, young stars, ...) explains a fade away.
 """
 
 import numpy as np
@@ -54,6 +65,8 @@ FGK = (0.5, 1.8)             # BP-RP range of FGK dwarfs; bluer are "hot dwarf",
 
 EXCESS_MAX = 0.05            # a flux excess above this makes a star of the kind "flux excess", where it is also
 EXCESS_SIGMAS = 2.0          # above this many times the flux ratio's scatter at the star's magnitude and colour
+
+EXPLAINS_NOTHING = frozenset({"SOLARLIKE"})  # variability classes that do not explain a fade (see above)
 
 READ_ORDER = ("FGK dwarf", "M dwarf", "hot dwarf", "giant or subgiant", "white dwarf or subluminous",
               "parallax too uncertain", "no colour", "no astrometry", "flux excess", "no measurable motion")
@@ -95,6 +108,14 @@ def star_kind(df, still=None, excess=None, scatter=None):
     return pd.Series(kind, index=df.index, name="kind")
 
 
+def explained(vari_class):
+    """Whether each star's variability class (a release's best_class_name, None where it has none) explains a fade
+    away: any class but those in EXPLAINS_NOTHING."""
+    v = pd.Series(np.asarray(vari_class, dtype=object))
+    named = v.notna() & (v.astype(str).str.strip() != "")
+    return (named & ~v.astype(str).str.strip().str.upper().isin(EXPLAINS_NOTHING)).to_numpy(bool)
+
+
 def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_mean_mag", classified=None):
     """Reading order within kind of star. stars: every listed star, fading or brightening, with its kind and both
     strengths. Returns a frame indexed like `stars`:
@@ -103,14 +124,16 @@ def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_me
       this one (1 for stars whose brightening is the stronger);
     - n_fade_kind, n_rise_kind: stars of the kind whose fade (brightening) wins at this strength or above, the two
       counts behind q_kind;
-    - read_order: 0 for the first star to read (READ_ORDER, unclassified before classified, q_kind, brightest);
+    - read_order: 0 for the first star to read (READ_ORDER, unexplained before explained by class, q_kind,
+      strongest, brightest);
     - rise_order: the same for the rising mirror: brightenings past their threshold (rise > 1) first, then by
       READ_ORDER, unclassified before classified, and strongest first. Ordered by strength alone, the top of
       DR4's mirror was sources with almost no mean G flux (catalogue G 30 to 34, kind "flux excess") and faint
       stars whose light curves the pass did not keep (2026-12-06), which says nothing about the dwarfs read
       first on the fading side.
 
-    classified: boolean array, stars with a variability class (read after the others of their kind)."""
+    classified: boolean array, stars whose variability class explains a fade (`explained`), read after the others
+    of their kind."""
     f = np.nan_to_num(stars[fade].to_numpy(float), nan=-np.inf, neginf=-np.inf)
     r = np.nan_to_num(stars[rise].to_numpy(float), nan=-np.inf, neginf=-np.inf)
     # Kinds as integer codes: the whole-sky rank of DR4 (29 million stars) peaked past 8 GB holding one string
@@ -139,7 +162,7 @@ def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_me
         at[order] = np.arange(len(stars))
         return at
 
-    out["read_order"] = place(kind_key, cls, q, g)
+    out["read_order"] = place(kind_key, cls, q, -f, g)
     out["rise_order"] = place(~(r > 1), kind_key, cls, -r)
     return out
 

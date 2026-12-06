@@ -753,6 +753,25 @@ RANK_COLUMNS = ["id", "kind", "classified", "strength", "rise_strength", "phot_g
 RANKED = ["q_kind", "n_fade_kind", "n_rise_kind", "read_order", "rise_order"]
 
 
+def rank_input_cmd(a):
+    """Rewrite a run's rank_input.parquet from its cuts.parquet without fetching catalogue rows again, so that its
+    `classified` follows today's `kinds.explained` (a split run whose cuts ran before 2026-12-06 counted every
+    variability class, SOLARLIKE too); then each machine's `rerank` as before."""
+    run = Path(a.run)
+    r = pd.read_parquet(run / "rank_input.parquet")
+    c = pd.read_parquet(run / "cuts.parquet", columns=["id", "vari_class"]).drop_duplicates("id").set_index("id")
+    missing = int((~r["id"].isin(c.index)).sum())
+    if missing:
+        print(f"{missing} of {len(r)} ranked stars are not in cuts.parquet", file=sys.stderr)
+        return 2
+    before = int(r["classified"].sum())
+    r["classified"] = kinds.explained(c["vari_class"].reindex(r["id"].to_numpy()).to_numpy())
+    r.to_parquet(run / "rank_input.parquet", index=False)
+    print(f"{len(r)} stars: {before} with a class before, {int(r['classified'].sum())} with one that explains a fade",
+          flush=True)
+    return 0
+
+
 def rerank_cmd(a):
     run = Path(a.run)
     own = pd.read_parquet(run / "cuts.parquet")
@@ -840,9 +859,9 @@ def cuts_cmd(a):
       flux excess (the lists' `flux_excess` above 0.05 and above twice `flux_excess_scatter`) as a kind of their
       own (`kinds.star_kind`), and `vari_class`, the release's variability class where it has one;
     - `q_kind`, `n_fade_kind`, `n_rise_kind`, `read_order` (`kinds.rank`): each fade against the brightenings of
-      the same kind of star, and the order to read the list in: ordinary dwarfs first, stars without a
-      variability class before those with one, then q_kind, then brightest first. The fading list is written in
-      that order;
+      the same kind of star, and the order to read the list in: ordinary dwarfs first, stars whose variability
+      class explains nothing (none, or SOLARLIKE: `kinds.explained`) before those with one that does, then
+      q_kind, then strongest, then brightest first. The fading list is written in that order;
     - `band_verdict` on the fading list (`checks.band_check`): whether G's change agrees with BP's and RP's, with
       each star's BP/RP blended-transit fraction (`blend`).
 
@@ -870,8 +889,9 @@ def cuts_cmd(a):
     m["vari_class"] = [x if isinstance(x, str) and x.strip() else None for x in cls]
     stars = listed[["id", "strength", "rise_strength"]].assign(kind=m["kind"].to_numpy(),
                                                               phot_g_mean_mag=g["phot_g_mean_mag"].to_numpy())
-    m = pd.concat([m, kinds.rank(stars, classified=m["vari_class"].notna().to_numpy())], axis=1)
-    stars.assign(classified=m["vari_class"].notna().to_numpy())[RANK_COLUMNS].astype(
+    explained = kinds.explained(m["vari_class"])
+    m = pd.concat([m, kinds.rank(stars, classified=explained)], axis=1)
+    stars.assign(classified=explained)[RANK_COLUMNS].astype(
         {"strength": np.float32, "rise_strength": np.float32, "phot_g_mean_mag": np.float32}).to_parquet(
         run / "rank_input.parquet", index=False)
     m.to_parquet(run / "cuts.parquet", index=False)
@@ -999,6 +1019,10 @@ def main(argv=None):
     m.add_argument("--chunk", type=int, default=50_000, help="source_ids per uploaded query")
     m.add_argument("--workers", type=int, default=4)
     m.set_defaults(func=cuts_cmd)
+    i = sub.add_parser("rank-input", help="rewrite a run's rank_input.parquet from its cuts.parquet (today's "
+                                          "kinds.explained), without a catalogue query")
+    i.add_argument("--run", required=True, help="this machine's flag output, after `cuts`")
+    i.set_defaults(func=rank_input_cmd)
     k = sub.add_parser("rerank", help="the reading order of a split run, from every machine's rank_input.parquet")
     k.add_argument("--run", required=True, help="this machine's flag output, after `cuts`")
     k.add_argument("--inputs", required=True, help="a directory holding every machine's rank_input.parquet")
