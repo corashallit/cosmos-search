@@ -488,9 +488,12 @@ SAMPLE_ROWS = 2_000_000   # rows of samples held before they are bounded again
 
 
 def _bounded(parts, bound):
-    """Samples of the files read so far, bounded again once they pass SAMPLE_ROWS rows, so memory does not grow
-    with the number of files."""
-    if sum(len(x) for x in parts) > SAMPLE_ROWS:
+    """Samples of the files read so far, bounded again once they pass SAMPLE_ROWS rows and twice the rows the
+    last bounding kept (parts[0]), so memory does not grow with the number of files. Bounding a bounded sample
+    with more files gives the same sample as bounding them all at once, so when it happens changes nothing; the
+    second condition matters when the bound itself is near SAMPLE_ROWS (DR4's whole sky: about 3 million rows of
+    level-3 pixel and G range cells), which re-sorted it after every file, hours over one shard (2026-12-05)."""
+    if sum(len(x) for x in parts) > max(SAMPLE_ROWS, 2 * len(parts[0])):
         parts[:] = [bound(pd.concat(parts, ignore_index=True))]
     return parts
 
