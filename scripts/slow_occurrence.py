@@ -421,8 +421,11 @@ def _referenced(d, reference):
     if "slope_z" not in d:
         with np.errstate(invalid="ignore", divide="ignore"):
             d["slope_z"] = d["slope"] / d["slope_err"]
-    if reference is None or "slope_ref" in d or not len(d):
+    if reference is None or "slope_ref" in d:
         return d
+    if not len(d):   # a file with no FGK dwarf: the columns apply_reference adds, so every round can count nothing
+        return d.assign(slope_ref=np.empty(0), slope_ref_err=np.empty(0), n_ref=np.empty(0, np.int64),
+                        ref_level=np.empty(0, np.int64), slope_z_raw=np.empty(0))
     if "g_mag" not in d:
         raise SystemExit("--reference needs g_mag in the per-star table and the injections (the pass's own magnitude)")
     return summary.apply_reference(d, reference, flux_ratio=False)

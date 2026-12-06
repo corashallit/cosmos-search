@@ -741,6 +741,58 @@ def test_dwarfs_without_a_flux_ratio_are_left_out_as_mixed(tmp_path):
         script._population(big, tmp_path / "flat", cfg)
 
 
+def test_a_file_with_no_fgk_dwarf_adds_nothing_to_any_round(tmp_path):
+    """A per-star file without one FGK dwarf (DR4 has small bulk files, and files of a crowded field's giants)
+    adds its stars to those scored and nothing else, in each round of a split pass measured against a reference.
+    Round 2 stopped on such a file with KeyError 'slope_ref' (2026-12-06)."""
+    script = _script("slow_occurrence")
+    from cosmos_search.slow import summary as sm
+
+    cfg = oc.Config()
+    rng = np.random.default_rng(89)
+    stars = population(6_000, rng, faders=5, rate=0.02)
+    k = np.arange(len(stars))
+    stars["source_id"] = 10_000 + 7 * k
+    err = oc.slope_error(stars)
+    colour = rng.uniform(0.6, 1.7, len(stars))
+    giant = k >= 5_900
+    m_g = cfg.ms_slope * colour + 3.0
+    aux = pd.DataFrame({"source_id": stars["source_id"], "phot_g_mean_mag": stars["phot_g_mean_mag"], "bp_rp": colour,
+                        "parallax": 10 ** ((m_g - stars["phot_g_mean_mag"] + 10) / 5) * np.where(giant, 0.01, 1.0)})
+    aux["parallax_error"] = aux["parallax"] / 50
+    aux["flux_ratio"] = 1.15 + 0.06 * colour + rng.normal(0, 0.004, len(aux))
+    assert not oc.fgk_dwarf(aux[giant], cfg).any() and oc.fgk_dwarf(aux[~giant], cfg).mean() > 0.9
+    table = stars.drop(columns=["phot_g_mean_mag", "slope_z"]).assign(g_mag=stars["phot_g_mean_mag"], slope_err=err)
+    ref = tmp_path / "reference.parquet"
+    sm.reference_table(table, colours=False).to_parquet(ref, index=False)
+    dwarfs = stars[~giant]
+    inj = injected(dwarfs, cfg).assign(slope_err=np.tile(err[~giant], len(cfg.rates)),
+                                       g_mag=np.tile(dwarfs["phot_g_mean_mag"], len(cfg.rates)))
+    for m in ("with", "without"):
+        for d in ("summary", "inj", "sky"):
+            (tmp_path / m / d).mkdir(parents=True)
+        table[~giant].to_parquet(tmp_path / m / "summary" / "a.parquet", index=False)
+        aux.to_parquet(tmp_path / m / "sky" / "aux_L4_0000000.parquet", index=False)
+        inj.to_parquet(tmp_path / m / "inj" / "i.parquet", index=False)
+    table[giant].to_parquet(tmp_path / "with" / "summary" / "z.parquet", index=False)
+    for m in ("with", "without"):
+        out = str(tmp_path / "P" / m)
+        for phase in ("locus", "offset", "tally"):
+            assert script.main(["part", "--phase", phase, "--stars", str(tmp_path / m / "summary"),
+                                "--reference", str(ref), "--aux", str(tmp_path / m / "sky"),
+                                "--injections", str(tmp_path / m / "inj"), "--parts", out, "--out", out]) == 0
+    w, wo = tmp_path / "P" / "with", tmp_path / "P" / "without"
+    for name in ("offset_hist.npz", "tally.npz"):
+        a, b = np.load(w / name), np.load(wo / name)
+        assert sorted(a.files) == sorted(b.files)
+        for key in a.files:
+            assert np.array_equal(a[key], b[key], equal_nan=True), (name, key)
+    for name in ("past.parquet", "injections.parquet"):
+        assert pd.read_parquet(w / name).equals(pd.read_parquet(wo / name)), name
+    pw, pwo = (json.loads((p / "part.json").read_text()) for p in (w, wo))
+    assert pw["scored"] == pwo["scored"] + 100 and pw["searched"] == pwo["searched"] > 4_000
+
+
 def test_tallies_add_up():
     cfg = oc.Config()
     rng = np.random.default_rng(32)
