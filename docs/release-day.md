@@ -123,7 +123,10 @@ python scripts/slow_occurrence.py inject --lightcurves R/lightcurves --random-sh
 python scripts/slow_occurrence.py limit --stars R/summary --reference L/reference.parquet --aux A --injections O/injections --out O/limit
 ```
 
-Each step is described in [arms/slow-changes.md](arms/slow-changes.md), "Release day, end to end".
+Each step is described in [arms/slow-changes.md](arms/slow-changes.md), "Release day, end to end". A pass
+split over machines, each keeping its own `D`, runs the same steps per machine with `aux --within D/summary` and
+three `part` rounds, then one `limit --parts` ([arms/occurrence.md](arms/occurrence.md), "A pass split over
+machines").
 
 **Planted fades.** `files` puts fakes of known answer among the stars' review files: 30, or 5% of the stars
 where that is more, in quiet stars of the thresholds' sample (`--hosts S/lightcurves`, so keep S until the

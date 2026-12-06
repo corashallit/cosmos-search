@@ -447,6 +447,27 @@ check that everything runs on DR4.
   sample of their magnitude (`ref` false) are left out, and `occurrence.tally` gives counts that add up over
   files.
 
+**A pass split over machines.** DR4's whole-sky pass ran on five machines, each keeping its own `D` (summary
+rows, light curves) because the shared folder holds 10 GB, and `combine` joined only the lists and the reference.
+The limit then runs in the same split, with `REF` the joined `reference.parquet` and `P/` a shared folder:
+
+    python scripts/slow_occurrence.py aux --sky 4 --within D/summary --schema gaiadr4 --out A_X
+    python scripts/slow_occurrence.py inject --lightcurves D/lightcurves --random-share 0.001 --aux A_X --rule RULE --out O_X
+    python scripts/slow_occurrence.py part --phase locus --aux A_X --out P/X                  # then wait for every X
+    python scripts/slow_occurrence.py part --phase offset --stars D/summary --aux A_X --reference REF --parts P/* --out P/X
+    python scripts/slow_occurrence.py part --phase tally --stars D/summary --aux A_X --reference REF \
+        --injections O_X/injections --parts P/* --out P/X
+    python scripts/slow_occurrence.py limit --parts P/* --out OUT                             # anywhere, once
+
+- `aux --within D/summary` keeps each pixel's query to the source_id ranges of that machine's summary files
+  (from the files' own statistics), so the machines fetch disjoint rows and a pixel none of its files reach is
+  not asked for.
+- Each `part` round needs every machine's previous one in `P/`: `locus` counts the dwarfs' flux ratio by colour;
+  `offset` measures their trends against `REF` with the whole run's locus and counts them by G and flux excess;
+  `tally` counts with the whole run's offsets and writes the counts, the stars past the first cut and the
+  injected stars' significances. Every count adds, so `limit --parts` writes what `limit` on one machine with
+  every file would (`test_a_pass_split_over_machines_gives_the_limit_of_one`).
+
 On the DR3 field the pass scored 22,000 stars a second on 4 cores without the period search, the 195,572 dwarfs
 were injected at 9 rates in 0.8 minutes, and `limit` took 12 s; DR4's light curves are about five times longer.
 
