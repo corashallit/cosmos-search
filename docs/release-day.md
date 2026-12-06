@@ -362,3 +362,11 @@ counts them with the machine's own, and `combine` joins the four flag outputs. T
 as over one table (tests/test_slow_summary.py). The neighbour reference of a pixel cut by a file edge is the median
 of the machine's own stars of it, with the larger error that fewer stars give, which the trend's significance
 carries; the joined reference.parquet weights each machine's medians by their stars.
+
+The reading order needs the whole run too: `cuts` ranks each kind's fades against its brightenings (q_kind), and
+on one machine it would count only that machine's quarter of the sky. So `cuts` also writes rank_input.parquet (six
+numbers per listed star, about 0.5 GB for DR4's whole sky), every machine's goes to one shared folder, and `rerank`
+ranks them all at once and puts the whole run's q_kind, counts and read_order on the machine's own lists. With
+`--out K --keep N` it writes only the stars among the whole run's first N in reading order (rising: by strength), so
+the four K folders are small enough to gather for `combine`, which then reads in the order one run would have
+(tests/test_slow_summary.py). The full lists stay on each machine (about 600 MB per shard of 16).
