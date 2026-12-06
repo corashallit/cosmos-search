@@ -8,6 +8,15 @@
     python scripts/slow_occurrence.py aux --sky 4 --schema gaiadr4 --out A          # every star: the catalogue in slices
     python scripts/slow_occurrence.py inject --lightcurves R/lightcurves --random-share 0.001 --aux A --rule RULE --out O
 
+    # a pass split over machines (each with its own D): per machine X, then one `limit --parts` anywhere
+    python scripts/slow_occurrence.py aux --sky 4 --within D/summary --schema gaiadr4 --out A_X
+    python scripts/slow_occurrence.py inject --lightcurves D/lightcurves --random-share 0.001 --aux A_X --rule RULE --out O_X
+    python scripts/slow_occurrence.py part --phase locus --aux A_X --out P/X
+    python scripts/slow_occurrence.py part --phase offset --stars D/summary --aux A_X --reference REF --parts P/* --out P/X
+    python scripts/slow_occurrence.py part --phase tally --stars D/summary --aux A_X --reference REF \\
+        --injections O_X/injections --parts P/* --out P/X
+    python scripts/slow_occurrence.py limit --parts P/* --out OUT
+
 `aux`: G, BP-RP, parallax and its error from gaia_source, and the ratio (BP + RP) / G of the mean fluxes. The
 light curves carry no parallax, and only the parallax tells a dwarf from a giant; the ratio tells which dwarfs
 have a neighbour's light mixed with theirs. For a sample (`--lightcurves`): every star of a directory of light-curve
@@ -39,6 +48,15 @@ limit.json (config, inputs, the limit per rate, the symmetry tables, the trend b
 regions.parquet (counts and recall of every region per rate), past_cut.parquet (every searched star past the first cut either way, strongest fades
 first) and, with matplotlib, the figure.
 
+A pass split over machines (`slow_search.py pass` on each, the joined `reference.parquet` of `combine` as REF)
+keeps every star's summary row on the machine that scored it. Each machine fetches the catalogue rows of its own
+stars only (`aux --sky 4 --within D/summary`: each pixel's query is kept to the source_id ranges of that machine's
+summary files, which no other machine's overlap), injects into its own random share, and counts its own stars in
+three rounds, each waiting for every machine's previous one in the shared P/: `locus` (the dwarfs' flux ratio by
+colour), `offset` (their trend against the reference by G and flux excess, measured with the whole run's locus)
+and `tally` (counts, the stars past the first cut, the injected stars' significances, all with the whole run's
+offsets). The counts add up, so `limit --parts` gives the table one machine would have given.
+
 `planted` checks the limit on the real stars: a random share of them is given its own injected scores, so that
 share really fades, and the limit is computed again; over many draws it should fall below the planted share no
 more than 5% of the time. The subtracted figure is counted the same way.
@@ -55,6 +73,7 @@ import os
 import re
 import sys
 import time
+from dataclasses import fields
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -106,13 +125,19 @@ def _aux_slices(path):
     return _STATE[key]
 
 
+def locus_counts(path, cfg):
+    """`occurrence.locus_hist` of every catalogue row of `path` (a file, or a directory of sky slices read one at
+    a time). They add up over the machines of a split pass."""
+    files = [f for _a, _b, f in _aux_slices(path)] if Path(path).is_dir() else [path]
+    return sum(occurrence.locus_hist(_read_aux(f), cfg) for f in files)
+
+
 def flux_locus(path, cfg):
     """The FGK dwarfs' median flux ratio per colour step (`occurrence.locus`), from every catalogue row of
     `path` (a file, or a directory of sky slices read one at a time), computed once."""
     key = ("locus", str(path), cfg.name)
     if key not in _STATE:
-        files = [f for _a, _b, f in _aux_slices(path)] if Path(path).is_dir() else [path]
-        hist = sum(occurrence.locus_hist(_read_aux(f), cfg) for f in files)
+        hist = locus_counts(path, cfg)
         if not hist.sum():
             raise SystemExit(f"{path} has no flux ratio for its FGK dwarfs ({', '.join(RATIO_COLUMNS[:2])}, or the "
                              f"mean fluxes), which {cfg.name} needs to leave out stars mixed with a neighbour: "
@@ -233,8 +258,29 @@ def sky_rows(query, lo, hi, depth=6):
     return d[cols].drop_duplicates("source_id").sort_values("source_id").reset_index(drop=True)
 
 
+def within_ranges(path):
+    """(lo, hi) source_id range of each per-star file of `path` (a summary/ directory), from the files' own
+    statistics, sorted: the sky one machine of a split pass scored."""
+    rows = []
+    for f in _files(path):
+        md = pq.read_metadata(f)
+        c = md.schema.to_arrow_schema().get_field_index("source_id")
+        st = [md.row_group(j).column(c).statistics for j in range(md.num_row_groups)]
+        rows.append((min(x.min for x in st), max(x.max for x in st)))
+    return np.array(sorted(rows), dtype=np.int64).reshape(-1, 2)
+
+
+def _clipped(ranges, lo, hi):
+    """The parts of `ranges` inside lo to hi."""
+    if ranges is None:
+        return np.array([[lo, hi]], np.int64)
+    r = ranges[(ranges[:, 0] <= hi) & (ranges[:, 1] >= lo)]
+    return np.column_stack([np.maximum(r[:, 0], lo), np.minimum(r[:, 1], hi)]) if len(r) else r
+
+
 def _sky_slice(pix, a):
-    """Catalogue rows of the FGK-dwarf candidates of one HEALPix pixel, as one file of the --out directory."""
+    """Catalogue rows of the FGK-dwarf candidates of one HEALPix pixel, as one file of the --out directory (with
+    --within, only the rows in that machine's source_id ranges)."""
     from cosmos_search.gaia import epoch
     from cosmos_search.gaia.archive import tap
     from cosmos_search.net.tap import Tap
@@ -247,10 +293,15 @@ def _sky_slice(pix, a):
         t = _STATE.setdefault(("tap", a["mirror"]), Tap(epoch.MIRRORS.get(a["mirror"], a["mirror"]),
                                                         job_slots=a["workers"]))
     where = sky_where(occurrence.Config.load(a["config"]))
+    ranges = _STATE.get(("within", a["within"])) if a.get("within") else None
 
     def query(lo, hi):
-        return t.query(f"SELECT {aux_select()} FROM {a['schema']}.gaia_source WHERE source_id BETWEEN {lo} "
-                       f"AND {hi} AND {where}", sync=bool(a["mirror"]), maxrec=10 ** 7, cache=False).to_pandas()
+        r = _clipped(ranges, lo, hi)
+        if not len(r):
+            return pd.DataFrame(columns=[*AUX_COLUMNS, "flux_ratio"])
+        ids = " OR ".join(f"source_id BETWEEN {x} AND {y}" for x, y in r)
+        return t.query(f"SELECT {aux_select()} FROM {a['schema']}.gaia_source WHERE ({ids}) AND {where}",
+                       sync=bool(a["mirror"]), maxrec=10 ** 7, cache=False).to_pandas()
 
     d = sky_rows(query, pix * width, (pix + 1) * width - 1)
     path = Path(a["out"]) / f"aux_L{a['sky']}_{pix:07d}.parquet"
@@ -266,6 +317,11 @@ def aux_sky(a):
     first, last = (int(x) for x in a.pixels.split("-")) if a.pixels else (0, 12 * 4 ** a.sky - 1)
     done = {int(re.match(r"aux_L\d+_(\d+)", f.name).group(1)) for f in out.glob(f"aux_L{a.sky}_*.parquet")}
     todo = [p for p in range(first, last + 1) if p not in done]
+    if a.within:
+        ranges = _STATE[("within", a.within)] = within_ranges(a.within)
+        width = 2 ** 35 * 4 ** (12 - a.sky)
+        todo = [p for p in todo if len(_clipped(ranges, p * width, (p + 1) * width - 1))]
+        print(f"--within: {len(ranges)} files of {a.within}, {len(todo)} pixels hold them", flush=True)
     print(f"{last - first + 1} level-{a.sky} pixels, {len(todo)} to query", flush=True)
     opts = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items() if k != "func"}
     t0, n, failures = time.time(), 0, 0
@@ -430,11 +486,10 @@ def _population(f, aux, cfg, reference=None, offset=None):
     return d, scored, n - len(d)
 
 
-def population_offset(path, aux, cfg, reference):
-    """One pass over the per-star files for what the searched stars are then measured against: their median
-    trend against the neighbour reference per G range (`occurrence.offsets`) with the stars behind each, and, as
-    a check on the cut, the median trend of every FGK dwarf by class of flux excess (`occurrence.excess_table`;
-    None when the config has no cut)."""
+def population_hists(path, aux, cfg, reference):
+    """One pass over the per-star files: histograms of the searched stars' trends against the neighbour reference
+    per G range (and step of flux excess), and of every FGK dwarf's by class of flux excess (0 without a cut).
+    They add up over the machines of a split pass."""
     hist, by_excess = 0, 0
     rows = len(occurrence.EXCESS_EDGES) + 2
     for f in _files(path):
@@ -443,8 +498,21 @@ def population_offset(path, aux, cfg, reference):
             by_excess = by_excess + occurrence.offset_hist(d, occurrence.excess_class(d["flux_excess"]), rows)
             d = d[occurrence.unblended(d["flux_excess"], cfg)]
         hist = hist + occurrence.offset_hist(d)
+    return hist, by_excess
+
+
+def offset_from(hists, cfg):
+    """What the searched stars are measured against: their median trend against the neighbour reference per G
+    range (`occurrence.offsets`) with the stars behind each, and, as a check on the cut, the median trend of
+    every FGK dwarf by class of flux excess (`occurrence.excess_table`; None when the config has no cut)."""
+    hist, by_excess = hists
     table = occurrence.excess_table(by_excess, cfg) if cfg.max_flux_excess is not None else None
     return occurrence.offsets(hist), hist.sum(axis=1), table
+
+
+def population_offset(path, aux, cfg, reference):
+    """`offset_from` the histograms of one pass over the per-star files."""
+    return offset_from(population_hists(path, aux, cfg, reference), cfg)
 
 
 def read_stars(path, aux_path, cfg, reference=None):
@@ -456,20 +524,22 @@ def read_stars(path, aux_path, cfg, reference=None):
     return stars, sum(p[1] for p in parts), offset
 
 
-def gather(path, aux_path, cfg, host_ids, reference=None):
+def gather(path, aux_path, cfg, host_ids, reference=None, hists=None):
     """What the limit needs of the searched stars: their counts, the stars past the first cut, the hosts' rows,
     and the reference the injected stars are measured against.
 
     Per-star tables measured against a neighbour reference (`reference`, or their own `slope_ref`) are counted
     one file at a time, so the scores of a whole-sky pass never have to fit in memory; with `reference` the
     files are read twice, first for the searched stars' own median per G range. Others are read whole, because
-    their reference is the running median of every star's trend."""
+    their reference is the running median of every star's trend. `hists`: the whole run's `population_hists`
+    (a split pass), in place of this table's own."""
     files = _files(path)
     referenced = reference is not None or all("slope_ref" in pq.read_schema(f).names for f in files)
     offset = counts = by_excess = None
     if referenced:
         if reference is not None:
-            offset, counts, by_excess = population_offset(path, aux_path, cfg, reference)
+            offset, counts, by_excess = offset_from(
+                population_hists(path, aux_path, cfg, reference) if hists is None else hists, cfg)
         batches = (_population(f, aux_path, cfg, reference, offset) for f in files)
         ref = None
     else:
@@ -497,7 +567,7 @@ def gather(path, aux_path, cfg, host_ids, reference=None):
     return {"tally": total, "past": pd.concat(past, ignore_index=True), "hosts": pd.concat(hosts, ignore_index=True),
             "ref": ref, "scored": scored, "span": _weighted_median(spans), "visits": _weighted_median(visits),
             "referenced": referenced, "offset": offset, "offset_stars": counts, "mixed": mixed,
-            "by_excess": by_excess}
+            "by_excess": by_excess, "spans": spans, "visit_pairs": visits}
 
 
 def _weighted_median(pairs):
@@ -537,33 +607,127 @@ def figure(curve, cfg, title_note):
     return fig
 
 
+def _part_files(parts, name, phase):
+    """Every machine's `name` in the part directories of a split pass, or a stop naming the machines that have
+    not run that round yet."""
+    files = [Path(p) / name for p in parts]
+    lacking = [str(f.parent) for f in files if not f.exists()]
+    if lacking:
+        raise SystemExit(f"no {name} in {', '.join(lacking)}: every machine runs `part --phase {phase}` first")
+    return files
+
+
+def _whole_locus(parts, cfg):
+    """The whole run's locus, from every machine's locus_hist.npy."""
+    return occurrence.locus(sum(np.load(f) for f in _part_files(parts, "locus_hist.npy", "locus")))
+
+
+def _whole_hists(parts):
+    """The whole run's `population_hists`, from every machine's offset_hist.npz."""
+    hs = [np.load(f) for f in _part_files(parts, "offset_hist.npz", "offset")]
+    return sum(h["hist"] for h in hs), sum(h["by_excess"] for h in hs)
+
+
+def part(a):
+    """One machine's share of the limit of a split pass (see the module's notes): locus, offset or tally."""
+    cfg = occurrence.Config.load(a.config)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    if a.phase == "locus":
+        hist = locus_counts(a.aux, cfg)
+        np.save(out / "locus_hist.npy", hist)
+        print(f"locus: {int(hist.sum())} FGK dwarfs with a flux ratio in {time.time() - t0:.0f} s", flush=True)
+        return 0
+    if not a.stars or not a.reference or not a.parts:
+        raise SystemExit(f"--phase {a.phase} needs --stars, --reference and --parts")
+    if cfg.max_flux_excess is not None:   # the dwarfs' flux ratio by colour over every machine's rows
+        _STATE[("locus", str(a.aux), cfg.name)] = _whole_locus(a.parts, cfg)
+    reference = _reference(a.reference)
+    if a.phase == "offset":
+        hist, by_excess = population_hists(a.stars, a.aux, cfg, reference)
+        np.savez(out / "offset_hist.npz", hist=hist, by_excess=np.asarray(by_excess))
+        print(f"offset: {int(np.asarray(hist).sum())} searched dwarfs in {time.time() - t0:.0f} s", flush=True)
+        return 0
+    if not a.injections:
+        raise SystemExit("--phase tally needs --injections")
+    inj = read_injections(a.injections, reference)
+    got = gather(a.stars, a.aux, cfg, pd.unique(inj["source_id"]), reference, hists=_whole_hists(a.parts))
+    inj = occurrence.centre(with_host_excess(inj, got["hosts"]), got["offset"])
+    inj_z, inj_strat = occurrence.injection_significances(got["hosts"], inj, cfg, got["ref"])
+    t = got["tally"]
+    np.savez(out / "tally.npz", **{f.name: getattr(t, f.name) for f in fields(t)})
+    got["past"].to_parquet(out / "past.parquet", index=False)
+    pd.DataFrame({"z": inj_z, "stratum": inj_strat, "rate": inj["rate"].to_numpy(float)}).to_parquet(
+        out / "injections.parquet", index=False)
+    (out / "part.json").write_text(json.dumps({
+        "stars": str(a.stars), "aux": str(a.aux), "injections": str(a.injections), "reference": str(a.reference),
+        "scored": int(got["scored"]), "mixed": int(got["mixed"]), "spans": got["spans"],
+        "visits": got["visit_pairs"], "searched": int(t.stars.sum())}, indent=1))
+    print(f"tally: {int(t.stars.sum())} searched FGK dwarfs of {got['scored']} stars scored, {len(inj)} injected, "
+          f"{time.time() - t0:.0f} s", flush=True)
+    return 0
+
+
+def joined_parts(paths, cfg):
+    """`gather`'s answer and the injected stars' significances, from the part directories of a split pass."""
+    dirs = [f.parent for f in _part_files(paths, "part.json", "tally")]
+    recs = [json.loads((p / "part.json").read_text()) for p in dirs]
+    tallies = [np.load(p / "tally.npz") for p in dirs]
+    t = sum((occurrence.Tally(**{f.name: z[f.name] for f in fields(occurrence.Tally)}) for z in tallies[1:]),
+            occurrence.Tally(**{f.name: tallies[0][f.name] for f in fields(occurrence.Tally)}))
+    offset, counts, by_excess = offset_from(_whole_hists(paths), cfg)
+    inj = pd.concat([pd.read_parquet(p / "injections.parquet") for p in dirs], ignore_index=True)
+    got = {"tally": t, "past": pd.concat([pd.read_parquet(p / "past.parquet") for p in dirs], ignore_index=True),
+           "ref": None, "scored": sum(r["scored"] for r in recs), "mixed": sum(r["mixed"] for r in recs),
+           "span": _weighted_median([tuple(x) for r in recs for x in r["spans"]]),
+           "visits": _weighted_median([tuple(x) for r in recs for x in r["visits"]]), "referenced": True,
+           "offset": offset, "offset_stars": counts, "by_excess": by_excess,
+           "locus": _whole_locus(paths, cfg) if cfg.max_flux_excess is not None else None,
+           "inputs": {"parts": [str(p) for p in dirs], "stars": [r["stars"] for r in recs],
+                      "aux": [r["aux"] for r in recs], "injections": [r["injections"] for r in recs],
+                      "reference": recs[0]["reference"]}}
+    return got, inj["z"].to_numpy(float), inj["stratum"].to_numpy(int), inj["rate"]
+
+
 def limit(a):
     cfg = occurrence.Config.load(a.config)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    reference = _reference(a.reference)
-    inj = read_injections(a.injections, reference)
     t0 = time.time()
-    got = gather(a.stars, a.aux, cfg, pd.unique(inj["source_id"]), reference)
+    if a.parts:
+        got, inj_z, inj_strat, inj_rate = joined_parts(a.parts, cfg)
+        inputs = got["inputs"]
+    else:
+        if not (a.stars and a.aux and a.injections):
+            raise SystemExit("limit needs --stars, --aux and --injections, or --parts")
+        reference = _reference(a.reference)
+        inj = read_injections(a.injections, reference)
+        got = gather(a.stars, a.aux, cfg, pd.unique(inj["source_id"]), reference)
+        if got["offset"] is not None:
+            inj = occurrence.centre(with_host_excess(inj, got["hosts"]), got["offset"])
+        inj_z, inj_strat = occurrence.injection_significances(got["hosts"], inj, cfg, got["ref"])
+        inj_rate = inj["rate"]
+        got["locus"] = flux_locus(a.aux, cfg) if cfg.max_flux_excess is not None else None
+        inputs = {"stars": str(a.stars), "aux": str(a.aux), "injections": str(a.injections),
+                  "reference": str(a.reference) if a.reference else None}
     centred = pd.DataFrame()
     if got["offset"] is not None:
-        inj = occurrence.centre(with_host_excess(inj, got["hosts"]), got["offset"])
         centred = occurrence.offset_table(got["offset"], got["offset_stars"])
     t, past, span = got["tally"], got["past"], got["span"]
-    inj_z, inj_strat = occurrence.injection_significances(got["hosts"], inj, cfg, got["ref"])
-    curve, cells = occurrence.curve_from_tally(t, past, inj_z, inj_strat, inj["rate"], cfg, span)
+    inj_rate = pd.Series(np.asarray(inj_rate, float))
+    curve, cells = occurrence.curve_from_tally(t, past, inj_z, inj_strat, inj_rate, cfg, span)
     sym = occurrence.symmetry(t, cfg)
     n_stars = int(t.stars.sum())
     # Fading against brightening counts over the whole G range, by significance: how far the symmetry holds.
     tails = pd.DataFrame({"z_min": cfg.z_cuts, "fading": occurrence.regions(t.fading)[-1].astype(int),
                           "brightening": occurrence.regions(t.brightening)[-1].astype(int)})
     rec = {"config": json.loads(cfg.to_json()), "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-           "inputs": {"stars": str(a.stars), "aux": str(a.aux), "injections": str(a.injections),
-                      "reference": str(a.reference) if a.reference else None,
+           "inputs": {**inputs,
                       "stars_scored": int(got["scored"]), "fgk_dwarfs_searched": n_stars,
                       # FGK dwarfs not searched because their light is mixed with a neighbour's (flux excess).
                       "fgk_dwarfs_mixed_with_a_neighbour": int(got["mixed"]),
-                      "injection_hosts": int((inj_strat[np.isclose(inj["rate"], inj["rate"].iloc[0])] >= 0).sum()),
+                      "injection_hosts": int((inj_strat[np.isclose(inj_rate, inj_rate.iloc[0])] >= 0).sum()),
                       "median_span_years": span, "median_visits": got["visits"],
                       "neighbour_reference": got["referenced"]},
            "curve": json.loads(curve.to_json(orient="records")), "symmetry": json.loads(sym.to_json(orient="records")),
@@ -575,7 +739,7 @@ def limit(a):
         edges = occurrence.locus_colours(cfg)
         # The dwarfs' median (BP + RP) / G flux ratio by colour, and their median trend by excess over it.
         rec["flux_ratio_by_colour"] = [{"bp_rp_lo": float(a), "bp_rp_hi": float(b), "median_ratio": float(r)}
-                                       for a, b, r in zip(edges[:-1], edges[1:], flux_locus(a.aux, cfg))]
+                                       for a, b, r in zip(edges[:-1], edges[1:], got["locus"])]
         if got["by_excess"] is not None:
             rec["trend_by_flux_excess"] = json.loads(got["by_excess"].to_json(orient="records"))
     (out / "limit.json").write_text(json.dumps(rec, indent=1))
@@ -758,6 +922,8 @@ def main(argv=None):
     x.add_argument("--sky", type=int, help="the whole sky: FGK-dwarf candidates of every HEALPix pixel at this level, "
                                            "one query and one file each (4: 3,072 pixels)")
     x.add_argument("--pixels", help="with --sky: only pixels FIRST-LAST (to split the work, or to try it)")
+    x.add_argument("--within", help="with --sky: only the stars of this per-star directory's files (a machine's "
+                                    "summary/ of a split pass), by their source_id ranges")
     x.add_argument("--config", default=occurrence.Config.name)
     x.add_argument("--out", required=True, help="Parquet file to write; with --sky a directory")
     x.add_argument("--schema", default="gaiadr4")
@@ -766,13 +932,24 @@ def main(argv=None):
     x.add_argument("--workers", type=int, default=4)
     x.set_defaults(func=aux_cmd)
     m = sub.add_parser("limit", help="the limit per rate from per-star scores and injections")
-    m.add_argument("--stars", required=True, help="per-star table: the pass's summary/ directory, or one Parquet file")
+    m.add_argument("--stars", help="per-star table: the pass's summary/ directory, or one Parquet file")
     m.add_argument("--reference", help="reference.parquet of `slow_search.py flag`: trends measured against neighbours")
-    m.add_argument("--aux", required=True, help="Parquet with " + ", ".join(AUX_COLUMNS) + ", or an `aux --sky` directory")
-    m.add_argument("--injections", required=True, help="the inject step's injections directory")
+    m.add_argument("--aux", help="Parquet with " + ", ".join(AUX_COLUMNS) + ", or an `aux --sky` directory")
+    m.add_argument("--injections", help="the inject step's injections directory")
+    m.add_argument("--parts", nargs="+", help="instead of the four above: every machine's `part` directory")
     m.add_argument("--out", required=True)
     m.add_argument("--config", default=occurrence.Config.name)
     m.set_defaults(func=limit)
+    q = sub.add_parser("part", help="one machine's share of the limit of a pass split over machines")
+    q.add_argument("--phase", required=True, choices=("locus", "offset", "tally"))
+    q.add_argument("--aux", required=True, help="this machine's `aux --sky --within` directory")
+    q.add_argument("--stars", help="this machine's per-star table (summary/)")
+    q.add_argument("--reference", help="the whole run's reference.parquet (`slow_search.py combine`)")
+    q.add_argument("--injections", help="this machine's inject step's injections directory (tally)")
+    q.add_argument("--parts", nargs="+", help="every machine's part directory, this one's too (offset, tally)")
+    q.add_argument("--out", required=True, help="this machine's part directory")
+    q.add_argument("--config", default=occurrence.Config.name)
+    q.set_defaults(func=part)
     c = sub.add_parser("planted", help="check on real stars: how often the limit falls below a share of fades planted")
     c.add_argument("--stars", required=True)
     c.add_argument("--reference")

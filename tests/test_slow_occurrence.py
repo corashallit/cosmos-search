@@ -721,3 +721,82 @@ def test_tallies_add_up():
         assert sym["median_z"][s] == pytest.approx(np.median(z[strat == s]), abs=0.05)
         assert sym["median_z_raw"][s] == pytest.approx(np.median(z[strat == s]) + 0.5, abs=0.05)
         assert sym["side_fading"][s] == np.sum((strat == s) & (-z >= 2) & (-z < 3))
+
+
+def test_a_pass_split_over_machines_gives_the_limit_of_one(tmp_path):
+    """Two machines, each with the per-star files it scored, the catalogue rows of its own files' source_id ranges
+    and injections into its own stars, count in three rounds (`part`); `limit --parts` then gives the limit the
+    whole run gives on one machine."""
+    script = _script("slow_occurrence")
+    from cosmos_search.slow import summary as sm
+
+    cfg = oc.Config()
+    rng = np.random.default_rng(61)
+    stars = population(30_000, rng, faders=30, rate=0.02)
+    k = np.arange(len(stars))
+    stars["source_id"] = 10_000 + 7 * k
+    err = oc.slope_error(stars)
+    colour = rng.uniform(0.6, 1.7, len(stars))
+    m_g = cfg.ms_slope * colour + 3.0
+    aux = pd.DataFrame({"source_id": stars["source_id"], "phot_g_mean_mag": stars["phot_g_mean_mag"], "bp_rp": colour,
+                        "parallax": 10 ** ((m_g - stars["phot_g_mean_mag"] + 10) / 5) * np.where(k % 12 == 5, 0.01, 1.0)})
+    aux["parallax_error"] = aux["parallax"] / 50
+    aux["flux_ratio"] = 1.15 + 0.06 * colour + rng.normal(0, 0.004, len(aux)) + np.where(k % 25 == 3, 0.2, 0.0)
+    table = stars.drop(columns=["phot_g_mean_mag", "slope_z"]).assign(g_mag=stars["phot_g_mean_mag"], slope_err=err,
+                                                                      ref=k % 20 != 7)
+    reference = sm.reference_table(table, colours=False)
+    reference.to_parquet(tmp_path / "reference.parquet", index=False)
+    inj = injected(stars, cfg).assign(slope_err=np.tile(err, len(cfg.rates)),
+                                      g_mag=np.tile(stars["phot_g_mean_mag"], len(cfg.rates)))
+    # Machine X scored files a and b, machine Y file c; one machine alone would have all three.
+    cuts = {"a": (0, 9_000), "b": (9_000, 21_000), "c": (21_000, 30_000)}
+    for d in ("one/summary", "one/inj", "one/sky", "X/summary", "X/inj", "Y/summary", "Y/inj"):
+        (tmp_path / d).mkdir(parents=True)
+    for name, (lo, hi) in cuts.items():
+        part = table.iloc[lo:hi]
+        part.to_parquet(tmp_path / "one" / "summary" / f"{name}.parquet", index=False)
+        part.to_parquet(tmp_path / ("Y" if name == "c" else "X") / "summary" / f"{name}.parquet", index=False)
+    inj.to_parquet(tmp_path / "one" / "inj" / "i.parquet", index=False)
+    aux.to_parquet(tmp_path / "one" / "sky" / "aux_L4_0000000.parquet", index=False)
+    width = 2 ** 35 * 4 ** 8
+    for m in ("X", "Y"):
+        ranges = script.within_ranges(tmp_path / m / "summary")
+        own = table.loc[(k < 21_000) if m == "X" else (k >= 21_000), "source_id"]
+        assert len(ranges) == (2 if m == "X" else 1) and ranges.min() == own.min() and ranges.max() == own.max()
+        # What `aux --within` asks the archive for: the rows of this machine's ranges in each pixel.
+        r = script._clipped(ranges, 0, width - 1)
+        sid = aux["source_id"].to_numpy()
+        mine = np.any([(sid >= x) & (sid <= y) for x, y in r], axis=0)
+        assert np.array_equal(mine, aux["source_id"].isin(own).to_numpy())
+        (tmp_path / m / "sky").mkdir()
+        aux[mine].to_parquet(tmp_path / m / "sky" / "aux_L4_0000000.parquet", index=False)
+        inj[inj["source_id"].isin(own)].to_parquet(tmp_path / m / "inj" / "i.parquet", index=False)
+    assert not len(script._clipped(np.array([[5, 9], [20, 30]]), 10, 19))
+    assert script._clipped(np.array([[5, 9], [20, 30]]), 8, 25).tolist() == [[8, 9], [20, 25]]
+
+    ref = str(tmp_path / "reference.parquet")
+    assert script.main(["limit", "--stars", str(tmp_path / "one" / "summary"), "--reference", ref,
+                        "--aux", str(tmp_path / "one" / "sky"), "--injections", str(tmp_path / "one" / "inj"),
+                        "--out", str(tmp_path / "one" / "limit")]) == 0
+    parts = [str(tmp_path / "P" / m) for m in ("X", "Y")]
+    with pytest.raises(SystemExit, match="phase locus"):
+        script.main(["part", "--phase", "offset", "--stars", str(tmp_path / "X" / "summary"), "--reference", ref,
+                     "--aux", str(tmp_path / "X" / "sky"), "--parts", *parts, "--out", parts[0]])
+    for phase in ("locus", "offset", "tally"):
+        for m, out in zip(("X", "Y"), parts):
+            assert script.main(["part", "--phase", phase, "--stars", str(tmp_path / m / "summary"), "--reference", ref,
+                                "--aux", str(tmp_path / m / "sky"), "--injections", str(tmp_path / m / "inj"),
+                                "--parts", *parts, "--out", out]) == 0
+    assert script.main(["limit", "--parts", *parts, "--out", str(tmp_path / "joined")]) == 0
+    one = json.loads((tmp_path / "one" / "limit" / "limit.json").read_text())
+    joined = json.loads((tmp_path / "joined" / "limit.json").read_text())
+    for key in ("curve", "symmetry", "tails", "population_offset", "flux_ratio_by_colour", "trend_by_flux_excess"):
+        assert joined[key] == one[key], key
+    for key in ("stars_scored", "fgk_dwarfs_searched", "fgk_dwarfs_mixed_with_a_neighbour", "injection_hosts",
+                "median_span_years", "median_visits", "neighbour_reference"):
+        assert joined["inputs"][key] == one["inputs"][key], key
+    assert one["inputs"]["fgk_dwarfs_searched"] > 20_000 and one["inputs"]["fgk_dwarfs_mixed_with_a_neighbour"] > 500
+    assert any(r["stars"] > 0 and r["median_trend_per_year"] != 0 for r in one["population_offset"])
+    assert joined["inputs"]["parts"] == parts
+    assert pd.read_parquet(tmp_path / "joined" / "past_cut.parquet").equals(
+        pd.read_parquet(tmp_path / "one" / "limit" / "past_cut.parquet"))
