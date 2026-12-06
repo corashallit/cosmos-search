@@ -262,8 +262,11 @@ def within_ranges(path):
     """(lo, hi) source_id range of each per-star file of `path` (a summary/ directory), from the files' own
     statistics, sorted: the sky one machine of a split pass scored."""
     rows = []
-    for f in _files(path):
+    p = Path(path)
+    for f in sorted(p.glob("*.parquet")) if p.is_dir() else [p]:   # each footer read once (slow on a restored disk)
         md = pq.read_metadata(f)
+        if not md.num_rows:
+            continue
         c = md.schema.to_arrow_schema().get_field_index("source_id")
         st = [md.row_group(j).column(c).statistics for j in range(md.num_row_groups)]
         rows.append((min(x.min for x in st), max(x.max for x in st)))
