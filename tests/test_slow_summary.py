@@ -438,6 +438,13 @@ def test_rank_measures_fades_against_the_same_kind_of_stars_brightening():
     classified[0] = True
     r2 = kinds.rank(stars, classified=classified)
     assert r2["read_order"].iloc[0] > r2["read_order"].iloc[3:n].max()   # classified: after its kind's others
+    # ties in q_kind (here every weak dwarf) go strongest first, then brightest
+    weak = r.iloc[3:n].assign(f=dwarf_f[3:]).sort_values("read_order")
+    same_q = weak[weak["q_kind"] == weak["q_kind"].iloc[0]]
+    assert len(same_q) > 10 and same_q["f"].is_monotonic_decreasing
+    # a class that names the population read (SOLARLIKE) explains nothing; an eclipsing binary explains a fade
+    assert kinds.explained(["SOLARLIKE", "ECL", None, "", " solarlike", "S"]).tolist() == \
+        [False, True, False, False, False, True]
     # the rising mirror reads the same way: past-threshold brightenings first, by kind, then strongest first
     rise = r["rise_order"].to_numpy()
     assert sorted(rise.tolist()) == list(range(2 * n))
