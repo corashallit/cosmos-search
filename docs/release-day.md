@@ -351,3 +351,14 @@ no `Gaia/gdr4/` (the files are dated 2026-11-24 to 11-30). Transit-level epoch p
 7.07 TB, under `Gaia/gdr4/Photometry/EpochPhotometry/`; the code read them unchanged once pointed at that bucket
 (now `archive.DR4_CDN_LIST_URL`). The checks of the first hour should list a release's own storage from the CDN's
 browse page (`cdn.gea.esac.esa.int/?prefix=...` names the bucket it reads) rather than assume the old one.
+
+**A pass split over machines that cannot share disks** (2026-12-05). The whole-sky pass ran on four cloud
+machines, four of the 16 shards each, and its per-star tables come to about 190 GB, while the project's shared
+storage holds 10 GB. So nothing is gathered: each machine flags its own run, and the machines swap only what the
+lists need from each other. DR4's bulk files each hold a run of consecutive source_ids (no overlaps among 3,265
+files), so a level-6 pixel can hold two machines' stars only at the ends of a file; `slow_search.py events` writes
+the stars there that the shared-date test counts (about 25 kB a file, 0.8 GB for the whole sky), `flag --events`
+counts them with the machine's own, and `combine` joins the four flag outputs. The shared-date test is then the same
+as over one table (tests/test_slow_summary.py). The neighbour reference of a pixel cut by a file edge is the median
+of the machine's own stars of it, with the larger error that fewer stars give, which the trend's significance
+carries; the joined reference.parquet weights each machine's medians by their stars.

@@ -5,6 +5,10 @@
         --check-against prereg/rules/slow-v3
     python scripts/slow_search.py pass --out R --rule RULE --dr4-bulk [--shard i/n] [--durable DIR]
     python scripts/slow_search.py flag --run R --rule RULE --out L
+    # a pass split over machines (--shard), each with its own R: events, then flag and combine
+    python scripts/slow_search.py events --run R --out EV --tag A          # on each machine, EV shared by all
+    python scripts/slow_search.py flag --run R --rule RULE --events EV --out L_A
+    python scripts/slow_search.py combine --runs L_A L_B L_C L_D --out L
     python scripts/slow_search.py cuts --run L
     python scripts/slow_checks.py --fading L/fading.parquet --out L/checks --skip-still --skip-band --skip-class ECL
 
@@ -403,6 +407,68 @@ FLAGS_MIN = 0.8        # flags.parquet keeps stars at this strength or more, eit
 Z_EDGES = np.linspace(-12, 12, 961)  # histogram of trend significance per G bin, for its median over the run
 
 
+# -- runs split over machines -------------------------------------------------------------------------------------
+# A whole-sky pass split by --shard over several machines leaves each machine's per-star tables on its own disk
+# (about 190 GB for DR4, too much to gather in one place). Each machine flags its own run; what the lists need from
+# the other machines is the shared-date test's view of the stars beside its own. A bulk file holds a run of
+# consecutive source_ids (checked on 3,265 DR4 files, 2026-12-05), so only the level-6 pixels at either end of a
+# file can hold another file's stars. `events` writes each file's stars past the test's score in those end
+# pixels, `flag --events` counts the other machines' ones with its own, and `combine` joins the machines' lists.
+# The shared-date test is then the same as over the whole sky. The neighbour reference of a pixel cut by a file
+# edge comes from this machine's stars of it only: a median of fewer stars, whose larger error the trend's
+# significance already carries (`summary.apply_reference`).
+
+EVENT_COLUMNS = ("source_id", "dim_t0", "rise_t0")
+EVENT_ROWS = 2_000_000     # rows per events file
+
+
+def edge_events(path, level=rule_v3.SHARED_LEVEL, s_min=rule_v3.SHARED_S_MIN):
+    """The stars of one per-star table in the level-`level` pixels at either end of its source_id range that
+    the shared-date test counts: dim_t0 where s_fade passed s_min, rise_t0 where s_rise did, NaN otherwise."""
+    t = pd.read_parquet(path, columns=["source_id", "sigma_visit", "s_fade", "dim_t0", "s_rise", "rise_t0"])
+    t = t[np.isfinite(t["sigma_visit"].to_numpy(float))]
+    if not len(t):
+        return pd.DataFrame({c: pd.Series(dtype=np.int64 if c == "source_id" else np.float32) for c in EVENT_COLUMNS})
+    sid = t["source_id"].to_numpy(np.int64)
+    pix = drift.sky_pixel(sid, level)
+    ends = np.isin(pix, [pix.min(), pix.max()])
+    out = pd.DataFrame({"source_id": sid})
+    for d, c in (("dim_t0", "s_fade"), ("rise_t0", "s_rise")):
+        date = t[d].to_numpy(float)
+        out[d] = np.where((t[c].to_numpy(float) > s_min) & np.isfinite(date), date, np.nan).astype(np.float32)
+    keep = ends & (np.isfinite(out["dim_t0"].to_numpy()) | np.isfinite(out["rise_t0"].to_numpy()))
+    return out[keep].reset_index(drop=True)
+
+
+def events_cmd(a):
+    """Every summary file's edge events (`edge_events`), sorted by source_id into files of EVENT_ROWS rows, so that
+    `flag --events` reads only the files that overlap each sky region."""
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    sfiles = _files(Path(a.run) / "summary")
+    t0 = time.time()
+    ev = pd.concat([edge_events(f) for f in sfiles], ignore_index=True).sort_values("source_id", kind="stable")
+    tag = a.tag or Path(a.run).resolve().name
+    for k, i in enumerate(range(0, max(len(ev), 1), EVENT_ROWS)):
+        pq.write_table(pa.Table.from_pandas(ev.iloc[i:i + EVENT_ROWS], preserve_index=False),
+                       out / f"events-{tag}-{k:03d}.parquet", row_group_size=200_000)
+    print(f"{len(ev)} edge events from {len(sfiles)} files in {time.time() - t0:.0f} s", flush=True)
+    return 0
+
+
+def shared_with(m, events, level=rule_v3.SHARED_LEVEL):
+    """Shared-date flags (`rule_v3.shared`) for the stars of `m` counted against the other stars of `m` and the
+    `events` of other machines' stars (rows of `m`'s own stars in `events` are left out)."""
+    own = m[["source_id", "s_fade", "dim_t0", "s_rise", "rise_t0"]].reset_index(drop=True)
+    ev = events[~events["source_id"].isin(own["source_id"])]
+    other = pd.DataFrame({"source_id": ev["source_id"].to_numpy(np.int64),
+                          "dim_t0": ev["dim_t0"].to_numpy(float), "rise_t0": ev["rise_t0"].to_numpy(float)})
+    other["s_fade"] = np.where(np.isfinite(other["dim_t0"].to_numpy()), np.inf, 0.0)
+    other["s_rise"] = np.where(np.isfinite(other["rise_t0"].to_numpy()), np.inf, 0.0)
+    sh = rule_v3.shared(pd.concat([own, other[own.columns]], ignore_index=True), level=level)
+    return sh.iloc[: len(own)].reset_index(drop=True)
+
+
 def _add(total, part):
     """Add the numbers of a nested dict of counts into `total`."""
     for k, v in part.items():
@@ -422,9 +488,13 @@ SAMPLE_ROWS = 2_000_000   # rows of samples held before they are bounded again
 
 
 def _bounded(parts, bound):
-    """Samples of the files read so far, bounded again once they pass SAMPLE_ROWS rows, so memory does not grow
-    with the number of files."""
-    if sum(len(x) for x in parts) > SAMPLE_ROWS:
+    """Samples of the files read so far, bounded again once SAMPLE_ROWS rows have come in since the last bounding
+    (which kept parts[0]), so memory does not grow with the number of files. Bounding a bounded sample with more
+    files gives the same sample as bounding them all at once, so when it happens changes nothing. Counting from
+    the last bounding matters when the bound itself is near SAMPLE_ROWS (DR4's whole sky: millions of rows of
+    level-3 pixel and G range cells): counting from zero re-sorted it after every file, hours over one shard
+    (2026-12-05), and letting it double before bounding again ran out of memory beside a pass."""
+    if sum(len(x) for x in parts) > len(parts[0]) + SAMPLE_ROWS:
         parts[:] = [bound(pd.concat(parts, ignore_index=True))]
     return parts
 
@@ -488,6 +558,8 @@ def flag(a):
     out.mkdir(parents=True, exist_ok=True)
     sfiles, tfiles = _files(run / "summary"), _files(run / "stats")
     sranges, tranges = _id_ranges(sfiles), _id_ranges(tfiles)
+    efiles = _files(a.events) if a.events else []
+    eranges = _id_ranges(efiles)
     t0 = time.time()
     fine_levels = tuple(x for x in summary.REF_LEVELS if x >= a.chunk_level)
     coarse = coarse_reference(sfiles, a.chunk_level)
@@ -528,7 +600,11 @@ def flag(a):
             eb = summary.excess_range(m.loc[m["ref"], "flux_excess"].to_numpy()) + 1
             for b in np.unique(eb):
                 hist_e[name][b] += np.histogram(np.clip(z[(eb == b) & np.isfinite(z)], -11.99, 11.99), Z_EDGES)[0]
-        f = search.flag(m, a.rule)
+        sh = None
+        if efiles:
+            ev = _read(efiles, eranges, k * width, (k + 1) * width, EVENT_COLUMNS)
+            sh = shared_with(m, ev) if len(ev) else None
+        f = search.flag(m, a.rule, shared_flags=sh)
         f["phot_g_mean_mag"], f["bp_rp"] = m["g_mag"].to_numpy(), m["bp_rp"].to_numpy()
         f["flux_excess"], f["flux_excess_scatter"] = m["flux_excess"].to_numpy(), m["flux_excess_scatter"].to_numpy()
         eb = summary.excess_range(f["flux_excess"].to_numpy()) + 1
@@ -547,14 +623,24 @@ def flag(a):
     stars, scored, by_gbin = scored_counts(a.passed or run)
     print(f"{stars} stars, {sum(scored.values())} with scores, {n} summary rows read from {len(sfiles)} files, "
           f"flagged in {time.time() - t0:.0f} s", flush=True)
-    for name, parts in lists.items():
-        d = pd.concat(parts, ignore_index=True)
+    write_lists(out, {name: pd.concat(parts, ignore_index=True) for name, parts in lists.items()},
+                pd.concat(small, ignore_index=True).drop(columns="fade_kind"), pd.concat(refs, ignore_index=True))
+    write_summary(out, str(a.rule), stars, by_gbin, summ_total, hist, hist_c, hist_e, listed_e)
+
+
+def write_lists(out, lists, flags, ref):
+    for name, d in lists.items():
         key = {"fading": "strength", "rising": "rise_strength"}.get(name)
         (d.sort_values(key, ascending=False) if key else d.sort_values("id")).to_parquet(out / f"{name}.parquet",
                                                                                           index=False)
-    flags = pd.concat(small, ignore_index=True)
-    flags.drop(columns="fade_kind").to_parquet(out / "flags.parquet", index=False)
-    pd.concat(refs, ignore_index=True).to_parquet(out / "reference.parquet", index=False)
+    flags.to_parquet(out / "flags.parquet", index=False)
+    ref.to_parquet(out / "reference.parquet", index=False)
+
+
+def write_summary(out, rule, stars, by_gbin, summ_total, hist, hist_c, hist_e, listed_e):
+    """summary.json, and counts.npz with the histograms behind it, so that `combine` can add runs together."""
+    grp = rule_v3.mag_group(np.arange(len(by_gbin)))
+    scored = {g: int(by_gbin[grp == g].sum()) for g in np.unique(grp)}
     for grp, g in summ_total.items():
         g["scored"] = scored.get(grp, g["scored"])
         g["fading_share"] = g["fading"] / max(g["scored"], 1)
@@ -579,11 +665,63 @@ def flag(a):
                             "median_trend_z_against_neighbours": round(_hist_median(hist_e["referenced"][b]), 3),
                             "fading": int(listed_e["fading"][b]), "rising": int(listed_e["rising"][b])}
                  for b in range(len(names)) if hist_e["raw"][b].sum()}
-    summ = {"rule": str(a.rule), "stars": int(stars), "with_scores": int(sum(scored.values())),
+    summ = {"rule": str(rule), "stars": int(stars), "with_scores": int(sum(scored.values())),
             "by_magnitude": summ_total, "trend_offset_by_G": offsets, "trend_offset_by_BP_RP": by_colour,
             "trend_offset_by_flux_excess": by_excess}
     (out / "summary.json").write_text(json.dumps(summ, indent=1))
+    np.savez(out / "counts.npz", stars=np.int64(stars), by_gbin=by_gbin,
+             **{f"{name}_{k}": v for name, h in (("g", hist), ("colour", hist_c), ("excess", hist_e))
+                for k, v in h.items()},
+             **{f"listed_{k}": v for k, v in listed_e.items()})
     print(json.dumps(summ, indent=1))
+
+
+REF_KEYS = ["level", "pix", "grange", "crange"]
+
+
+def join_references(refs):
+    """One neighbour reference from several runs' (`summary.reference_table` rows): per cell the stars summed,
+    the median as the runs' medians weighted by their stars, and its error from theirs, the runs' stars being
+    different stars."""
+    cols = refs[0].columns
+    r = pd.concat(refs, ignore_index=True)
+    with np.errstate(divide="ignore"):
+        r = r.assign(w=r["n"] * r["med"], iv=1.0 / r["err"].astype(float) ** 2)
+    out = r.groupby(REF_KEYS, dropna=False, sort=False).agg(n=("n", "sum"), w=("w", "sum"),
+                                                              iv=("iv", "sum")).reset_index()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out["med"], out["err"] = out["w"] / out["n"], 1.0 / np.sqrt(out["iv"])
+    return out[list(cols)]
+
+
+def combine(a):
+    """The flag outputs of runs over different files (one per machine of a split pass, each flagged with
+    --events of all of them) as one: the lists, flags.parquet, the joined reference and summary.json."""
+    runs = [Path(r) for r in a.runs]
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    lists = {}
+    for name in ("fading", "early", "rising"):
+        d = pd.concat([pd.read_parquet(r / f"{name}.parquet") for r in runs], ignore_index=True)
+        if not d["id"].is_unique:
+            print(f"{name}: {int(d['id'].duplicated().sum())} stars listed by two runs; do the runs share files?",
+                  file=sys.stderr)
+            return 2
+        lists[name] = d
+    write_lists(out, lists, pd.concat([pd.read_parquet(r / "flags.parquet") for r in runs], ignore_index=True),
+                join_references([pd.read_parquet(r / "reference.parquet") for r in runs]))
+    summs = [json.loads((r / "summary.json").read_text()) for r in runs]
+    counts = [dict(np.load(r / "counts.npz")) for r in runs]
+    total = {}
+    for s_ in summs:
+        _add(total, s_["by_magnitude"])
+
+    def add(prefix):
+        return {k[len(prefix) + 1:]: sum(c[k] for c in counts) for k in counts[0] if k.startswith(prefix + "_")}
+
+    write_summary(out, summs[0]["rule"], int(sum(c["stars"] for c in counts)), sum(c["by_gbin"] for c in counts),
+                  total, add("g"), add("colour"), add("excess"), add("listed"))
+    return 0
 
 
 # -- cuts -------------------------------------------------------------------------------------------------------
@@ -754,7 +892,19 @@ def main(argv=None):
     f.add_argument("--rule", default=str(rule_v3.RULE_DIR))
     f.add_argument("--out")
     f.add_argument("--chunk-level", type=int, default=3, help="HEALPix level of the sky regions flagged one at a time")
+    f.add_argument("--events", help="a directory of `events` output from every machine of a split pass, so the "
+                                    "shared-date test counts the other machines' stars too")
     f.set_defaults(func=flag)
+    v = sub.add_parser("events", help="stars at the ends of each file's sky that the shared-date test counts, for "
+                                      "the other machines of a split pass")
+    v.add_argument("--run", required=True, help="a pass's output (or its --durable directory)")
+    v.add_argument("--out", required=True)
+    v.add_argument("--tag", help="name in the output files (default: the run directory's name)")
+    v.set_defaults(func=events_cmd)
+    j = sub.add_parser("combine", help="the flag outputs of a split pass's machines as one")
+    j.add_argument("--runs", nargs="+", required=True)
+    j.add_argument("--out", required=True)
+    j.set_defaults(func=combine)
     m = sub.add_parser("cuts", help="still stars, kind of star and reading order, G against BP and RP, on the lists")
     m.add_argument("--run", required=True, help="the flag step's output directory")
     m.add_argument("--release", default="dr4", choices=("dr3", "dr4"), help="whose tables the catalogue query uses")
