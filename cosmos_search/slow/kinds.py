@@ -103,7 +103,12 @@ def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_me
       this one (1 for stars whose brightening is the stronger);
     - n_fade_kind, n_rise_kind: stars of the kind whose fade (brightening) wins at this strength or above, the two
       counts behind q_kind;
-    - read_order: 0 for the first star to read (READ_ORDER, unclassified before classified, q_kind, brightest).
+    - read_order: 0 for the first star to read (READ_ORDER, unclassified before classified, q_kind, brightest);
+    - rise_order: the same for the rising mirror: brightenings past their threshold (rise > 1) first, then by
+      READ_ORDER, unclassified before classified, and strongest first. Ordered by strength alone, the top of
+      DR4's mirror was sources with almost no mean G flux (catalogue G 30 to 34, kind "flux excess") and faint
+      stars whose light curves the pass did not keep (2026-12-06), which says nothing about the dwarfs read
+      first on the fading side.
 
     classified: boolean array, stars with a variability class (read after the others of their kind)."""
     f = np.nan_to_num(stars[fade].to_numpy(float), nan=-np.inf, neginf=-np.inf)
@@ -126,6 +131,9 @@ def rank(stars, kind="kind", fade="strength", rise="rise_strength", g="phot_g_me
                         "q": q, "g": stars[g].to_numpy(float) if g in stars else 0.0}, index=stars.index)
     pos = key.sort_values(["kind", "classified", "q", "g"], kind="stable").index
     out["read_order"] = pd.Series(np.arange(len(stars)), index=pos).reindex(stars.index).to_numpy()
+    key["weak"], key["minus_rise"] = ~(r > 1), -r
+    pos = key.sort_values(["weak", "kind", "classified", "minus_rise"], kind="stable").index
+    out["rise_order"] = pd.Series(np.arange(len(stars)), index=pos).reindex(stars.index).to_numpy()
     return out
 
 

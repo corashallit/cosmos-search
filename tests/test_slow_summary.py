@@ -438,6 +438,15 @@ def test_rank_measures_fades_against_the_same_kind_of_stars_brightening():
     classified[0] = True
     r2 = kinds.rank(stars, classified=classified)
     assert r2["read_order"].iloc[0] > r2["read_order"].iloc[3:n].max()   # classified: after its kind's others
+    # the rising mirror reads the same way: past-threshold brightenings first, by kind, then strongest first
+    rise = r["rise_order"].to_numpy()
+    assert sorted(rise.tolist()) == list(range(2 * n))
+    past = stars["rise_strength"].to_numpy() > 1
+    assert rise[past].max() < rise[~past].min()
+    dwarfs_past, giants_past = past & (np.arange(2 * n) < n), past & (np.arange(2 * n) >= n)
+    assert rise[dwarfs_past].max() < rise[giants_past].min()                # dwarfs before the giants' 60s
+    d = stars[dwarfs_past].assign(o=rise[dwarfs_past]).sort_values("o")
+    assert d["rise_strength"].is_monotonic_decreasing
     c = kinds.counts(stars)
     assert c["FGK dwarf"]["5.0"]["fading"] == 3 and c["FGK dwarf"]["5.0"]["rising"] == 0
 
@@ -778,7 +787,7 @@ def test_a_split_run_reranked_and_combined_reads_in_the_order_of_one_run(tmp_pat
     c1 = pd.read_parquet(tmp_path / "L" / "cuts.parquet").set_index("id")
     assert set(full.index) == set(c1.index) and len(one) > 5
     assert (local["q_kind"].loc[c1.index] != c1["q_kind"]).any()   # each machine alone counts differently
-    for c in ("q_kind", "n_fade_kind", "n_rise_kind", "read_order"):
+    for c in ("q_kind", "n_fade_kind", "n_rise_kind", "read_order", "rise_order"):
         assert (full[c].loc[c1.index].to_numpy() == c1[c].to_numpy()).all(), c
     rise1, rise2 = pd.read_parquet(tmp_path / "L" / "rising.parquet"), pd.read_parquet(tmp_path / "LC" / "rising.parquet")
     assert rise2["id"].tolist() == rise1["id"].tolist()[:len(rise2)] and len(rise2) == min(5, len(rise1))
