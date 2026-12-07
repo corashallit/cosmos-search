@@ -28,9 +28,10 @@ MODEL, OTHER = "model-new-1", "model-old-1"
 
 
 def transcript(path, pid, d, model=MODEL, asked=None, effort="xhigh", agent="general-purpose", workflow=True,
-               forwarded=False, api_error=False, extra_call=None, second_model=None, user_request=None):
+               forwarded=False, api_error=False, extra_call=None, second_model=None, user_request=None, reads=None):
     """A subagent transcript in the harness's shape: the launch text, then a Read turn and a Write turn.
-    user_request: the launching turn's user message, which a newer harness hands to the subagent first."""
+    user_request: the launching turn's user message, which a newer harness hands to the subagent first.
+    reads: (first, last) line numbers each Read returned, default the whole prompt file in one."""
     launch = f"Read the file {d}/prompts/{pid}.md and write to {d}/replies/{pid}.txt"
     if workflow:
         launch = "[Workflow harness — computed task] ...\n  " + launch
@@ -44,14 +45,20 @@ def transcript(path, pid, d, model=MODEL, asked=None, effort="xhigh", agent="gen
         lines.append({"type": "attachment", "timestamp": "2026-10-21T01:00:00Z",
                       "attachment": {"type": "queued_command", "prompt": "a message from the thread"}})
 
-    def turn(name, inp, req, m, stamp):
+    def turn(name, inp, req, m, stamp, uid=None):
         return {"type": "assistant", "timestamp": stamp, "requestId": req, "requestedModel": asked or model,
                 "effort": effort, "attributionAgent": agent, "version": "9.9.9",
                 "message": {"role": "assistant", "model": m,
                             "usage": {"input_tokens": 2, "cache_read_input_tokens": 1000, "output_tokens": 50},
-                            "content": [{"type": "tool_use", "name": name, "input": inp}]}}
+                            "content": [{"type": "tool_use", "name": name, "input": inp, "id": uid}]}}
 
-    lines.append(turn("Read", {"file_path": f"{d}/prompts/{pid}.md"}, "r1", model, "2026-11-10T22:00:05Z"))
+    text = Path(f"{d}/prompts/{pid}.md").read_text().splitlines()
+    for k, (a, b) in enumerate(reads or [(1, len(text))]):
+        inp = {"file_path": f"{d}/prompts/{pid}.md", **({"offset": a} if a > 1 else {})}
+        lines.append(turn("Read", inp, f"r1.{k}", model, "2026-11-10T22:00:05Z", uid=f"read{k}"))
+        shown = "\n".join(f"{i:>6}\t{text[i - 1]}" for i in range(a, b + 1))
+        lines.append({"type": "user", "timestamp": "2026-11-10T22:00:05Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"read{k}", "content": shown}]}})
     if extra_call:
         lines.append(turn(extra_call, {"command": "ls"}, "r1b", model, "2026-11-10T22:00:06Z"))
     if api_error:
@@ -72,7 +79,7 @@ def batch(tmp_path):
     for sub in ("prompts", "replies", "t/workflows/wf_1"):
         (d / sub).mkdir(parents=True)
     for pid in (A, B, C):
-        (d / "prompts" / f"{pid}.md").write_text("prompt")
+        (d / "prompts" / f"{pid}.md").write_text("prompt\n\n" + "".join(f"row {i}\t1.0\n" for i in range(40)))
     return d
 
 
@@ -115,6 +122,24 @@ def test_audit_rejects_effort_copied_messages_api_errors_and_extra_calls(batch):
     transcript(batch / "t" / "c.jsonl", C, batch, extra_call="Bash")
     s = run(batch, "--model", MODEL, "--effort", "xhigh")
     assert C in s["unclean"] and C not in s["wrong_reviewer"]                         # the tool calls, not the model
+
+
+def test_a_file_read_in_parts_counts_only_when_every_line_was_shown(batch):
+    """A prompt file too long for one Read comes back cut; a reviewer that reads the rest of its own file has seen
+    that file whole (counted), one that judged from part of it has not (not counted, however many Reads)."""
+    transcript(batch / "t" / "a.jsonl", A, batch, workflow=False, reads=[(1, 30), (31, 42)])   # its whole file
+    transcript(batch / "t" / "b.jsonl", B, batch, workflow=False, reads=[(1, 30)])             # cut, not noticed
+    transcript(batch / "t" / "c.jsonl", C, batch, workflow=False, reads=[(1, 20), (25, 42)])   # a gap
+    s = run(batch, "--model", MODEL)
+    assert s["clean"] == 1 and s["read_in_parts"] == [A] and s["lines_missing"] == [B, C]
+    res = json.loads((batch / "audit.json").read_text())["transcripts"]
+    assert res[A][0]["reads"] == 2 and res[A][0]["lines_missing"] == 0
+    assert res[B][0]["lines_missing"] == 12 and res[C][0]["lines_missing"] == 4
+    assert not res[B][0]["clean"] and not res[B][0]["reviewer_problems"]
+    # a Read of another file is not one of the reviewer's own
+    transcript(batch / "t" / "a.jsonl", A, batch, workflow=False, reads=[(1, 42)], extra_call="Read")
+    s = run(batch, "--model", MODEL)
+    assert A in s["unclean"]
 
 
 def test_audit_without_an_expected_model_wants_one_reviewer_for_the_batch(batch):
@@ -331,3 +356,51 @@ def test_audit_finds_a_review_that_was_handed_the_launching_turns_user_message(b
     assert res[C][0]["reviewer"]["launch"] == "workflow"
     s = run(batch, "--model", MODEL, "--allow-thread-messages")
     assert s["clean"] == 3 and s["reviewer"]["thread_messages_in_context"] == 1
+
+
+def test_reviews_launched_through_the_agent_tool_are_audited_from_the_remote_event_log(batch):
+    """A session whose agent loop runs outside the container writes no transcript to disk; its event log, saved
+    page by page, gives the transcripts the audit reads (scripts/remote_transcripts.py)."""
+    conv = _load("remote_transcripts")
+    launch = f"Read the file {batch}/prompts/{A}.md and write to {batch}/replies/{A}.txt"
+    text = (batch / "prompts" / f"{A}.md").read_text().splitlines()
+    t = iter(f"2026-12-07T18:{m:02d}:00Z" for m in range(60))
+
+    def ev(kind, **c):
+        return {"created_at": next(t), kind: {"internal_anthropic_catchall": c}}
+
+    def turn(name, inp, uid, req):
+        return ev("assistant", agent_id="ag1", subagent_type="general-purpose", request_id=req, timestamp="x",
+                  message={"role": "assistant", "model": MODEL, "usage": {"output_tokens": 5},
+                           "content": [{"type": "tool_use", "name": name, "input": inp, "id": uid}]})
+
+    def result(uid, content):
+        return ev("user", agent_id="ag1", timestamp="x",
+                  message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": uid, "content": content}]})
+
+    events = [
+        ev("assistant", parent_tool_use_id=None, message={"role": "assistant", "content": [
+            {"type": "tool_use", "name": "Agent", "id": "tu1", "input": {
+                "prompt": launch, "model": "opus", "effort": "xhigh", "subagent_type": "general-purpose"}}]}),
+        ev("system", subtype="task_started", task_id="ag1", tool_use_id="tu1"),
+        ev("user", agent_id="ag1", timestamp="x", message={"role": "user", "content": [{"type": "text", "text": launch}]}),
+        turn("Read", {"file_path": f"{batch}/prompts/{A}.md"}, "u1", "q1"),
+        result("u1", "\n".join(f"{i}\t{text[i - 1]}" for i in range(1, 31))),
+        turn("Read", {"file_path": f"{batch}/prompts/{A}.md", "offset": 31}, "u2", "q2"),
+        result("u2", [{"type": "text", "text": "\n".join(f"{i}\t{text[i - 1]}" for i in range(31, len(text) + 1))}]),
+        turn("Write", {"file_path": f"{batch}/replies/{A}.txt"}, "u3", "q3"),
+        result("u3", "File created"),
+        turn("SubagentHandback", {"message": "done"}, "u4", "q4"),
+        ev("user", parent_tool_use_id="tu1", tool_use_result={"agentId": "ag1", "resolvedModel": MODEL,
+                                                               "status": "completed"}),
+    ]
+    pages = batch / "events"
+    pages.mkdir()
+    (pages / "page-0001.json").write_text(json.dumps({"ccr": {"data": events[:6]}}))
+    (pages / "page-0002.json").write_text(json.dumps([{"text": json.dumps({"ccr": {"data": events[4:]}})}]))  # overlap
+    assert conv.main([str(pages), str(batch / "t")]) == 0
+    s = run(batch, "--model", MODEL, "--effort", "xhigh", "--agent-type", "general-purpose")
+    assert s["clean"] == 1 and s["read_in_parts"] == [A] and s["reviewer"]["harness"] == {"remote-event-log": 1}
+    assert s["reviewer"]["launch"] == {"agent tool": 1} and s["reviewer"]["thread_messages_in_context"] == 0
+    launches = json.loads((batch / "t" / "launches.json").read_text())
+    assert launches["ag1"]["resolved_model"] == MODEL and launches["ag1"]["launch"]["effort"] == "xhigh"

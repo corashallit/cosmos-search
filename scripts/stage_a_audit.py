@@ -6,9 +6,13 @@
 
 Two things are checked for every prompt file.
 
-*What the reviewer did.* Its tool calls must be exactly one Read of prompts/<id>.md and one Write of
-replies/<id>.txt (plus the harness's hand-back), in that order. Prompt and reply paths are compared as absolute
-paths, so pass absolute directories.
+*What the reviewer did.* Its tool calls must be Reads of prompts/<id>.md and then one Write of replies/<id>.txt
+(plus the harness's hand-back), and what the Reads returned must hold every line of that prompt file. One Read is
+the calibrated call; a file too long for one Read comes back cut (a token limit: DR4's files of 44 kB and more,
+2026-12-07, where DR3's of at most 42 kB came back whole), and a reviewer that reads the rest of its own file with
+an offset has still seen that file and nothing else. A review whose Reads miss lines does not count, however many
+Reads it made: the reviewer judged part of its file. Lines are counted from the numbers the Read tool puts before
+each line it returns. Prompt and reply paths are compared as absolute paths, so pass absolute directories.
 
 *Which reviewer it was.* The transcript records, for every model turn, the model that served it, the model that was
 asked for, the reasoning effort and the agent type. A review counts only if one model served every turn, that model
@@ -45,11 +49,12 @@ WORKFLOW_MARK = "[Workflow harness"
 RELAYED_REQUEST = "user request]"
 COMPUTED_TASK = "computed task]"
 KEYS = ("model", "effort", "agent_type")
+LINE_NO = re.compile(r"^\s*(\d+)(?:\t|\u2192)", re.M)   # the Read tool's line numbers (tab, or an arrow in older harnesses)
 
 
 def read(path):
     """First user text, tool calls and reviewer record of one transcript."""
-    first, tools = None, []
+    first, tools, results = None, [], {}
     served, asked, effort, agent, harness, errors, forwarded = set(), set(), set(), set(), set(), 0, 0
     relayed, workflow, task_seen = 0, False, False
     usage, stamps = {}, []
@@ -93,7 +98,9 @@ def read(path):
         if isinstance(c, list):
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
-                    tools.append((b.get("name"), b.get("input") or {}))
+                    tools.append((b.get("name"), b.get("input") or {}, b.get("id")))
+                elif isinstance(b, dict) and b.get("type") == "tool_result":
+                    results[b.get("tool_use_id")] = _text(b.get("content"))
     first = first or ""
     tok = {k: sum(int(u.get(k) or 0) for u in usage.values())
            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")}
@@ -102,7 +109,37 @@ def read(path):
            "relayed_user_request": relayed, "launch": "workflow" if workflow else "agent tool",
            "tokens": sum(tok.values()), "output_tokens": tok["output_tokens"],
            "start": min(stamps) if stamps else None, "end": max(stamps) if stamps else None}
-    return first, tools, rec
+    return first, tools, results, rec
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(_text(b.get("text") if isinstance(b, dict) else b) for b in content)
+    return ""
+
+
+def lines_read(texts):
+    """Line numbers of the file that the Read results show."""
+    return {int(n) for t in texts for n in LINE_NO.findall(t or "")}
+
+
+def check_calls(tools, results, prompt, reply):
+    """(clean, reads, missing lines): Reads of `prompt` only, then one Write of `reply`, the Reads showing every
+    line of `prompt`."""
+    work = [t for t in tools if t[0] not in HANDBACK]
+    reads = [t for t in work[:-1] if t[0] == "Read"]
+    shape = (len(work) >= 2 and len(reads) == len(work) - 1
+             and all(t[1].get("file_path") == str(prompt) for t in reads)
+             and work[-1][0] == "Write" and work[-1][1].get("file_path") == str(reply))
+    try:
+        n = len(Path(prompt).read_text().splitlines())
+    except OSError:
+        n = None
+    shown = lines_read(results.get(t[2]) for t in reads)
+    missing = None if n is None else len(set(range(1, n + 1)) - shown)
+    return bool(shape and missing == 0), len(reads), missing
 
 
 def _sorted(values):
@@ -141,22 +178,22 @@ def reviewer_problems(rec, expected=None, allow_thread_messages=False):
 
 
 def audit(transcripts, prompts, replies, expected=None, allow_thread_messages=False):
-    """{packet id: [one entry per transcript]}. An entry is `clean` when the tool calls are the one Read and the one
-    Write, and `counted` when it is also the expected reviewer (reviewer_problems is empty)."""
+    """{packet id: [one entry per transcript]}. An entry is `clean` when the tool calls are Reads of its prompt file
+    that show every line of it, then one Write of its reply (`check_calls`), and `counted` when it is also the
+    expected reviewer (reviewer_problems is empty)."""
     prompts, replies = Path(prompts).resolve(), Path(replies).resolve()
     dirs = [transcripts] if isinstance(transcripts, (str, Path)) else list(transcripts)
     out = {}
     for t in sorted({p for d in dirs for p in Path(d).rglob("*.jsonl")}):
-        first, tools, rec = read(t)
+        first, tools, results, rec = read(t)
         m = ID.search(first)
         if not m or str(prompts) not in first:
             continue
         pid = m.group(1)
-        work = [(n, i) for n, i in tools if n not in HANDBACK]
-        clean = (len(work) == 2 and work[0][0] == "Read" and work[0][1].get("file_path") == str(prompts / f"{pid}.md")
-                 and work[1][0] == "Write" and work[1][1].get("file_path") == str(replies / f"{pid}.txt"))
+        clean, reads, missing = check_calls(tools, results, prompts / f"{pid}.md", replies / f"{pid}.txt")
         problems = reviewer_problems(rec, expected, allow_thread_messages)
-        out.setdefault(pid, []).append({"transcript": str(t), "clean": bool(clean), "calls": [n for n, _ in tools],
+        out.setdefault(pid, []).append({"transcript": str(t), "clean": clean, "calls": [x[0] for x in tools],
+                                        "reads": reads, "lines_missing": missing,
                                         "reviewer": rec, "reviewer_problems": problems,
                                         "counted": bool(clean and not problems)})
     return out
@@ -188,6 +225,9 @@ def summarise(res, ids, expected=None):
         "packets": len(ids), "clean": len(ok),
         "unclean": [i for i in ids if i in res and not counted[i]],
         "no_transcript": [i for i in ids if i not in res],
+        "lines_missing": sorted(i for i in ids if i in res and not counted[i]
+                                and any(e.get("lines_missing") for e in res[i])),
+        "read_in_parts": sorted(i for i in ok if counted[i].get("reads", 1) > 1),
         "wrong_reviewer": sorted(i for i in ids if i in res and not counted[i]
                                  and any(e["clean"] for e in res[i])),
         "reviewer": {
