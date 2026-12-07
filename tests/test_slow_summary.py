@@ -412,6 +412,12 @@ def test_star_kind_places_stars_on_the_colour_magnitude_diagram():
                           "parallax too uncertain", "flux excess", "no colour", "no measurable motion"]
     order = kinds.READ_ORDER.index
     assert order("no astrometry") < order("flux excess") < order("no measurable motion")
+    # a second peak in more than 2% of the transits makes a close pair, whatever else the star is but still
+    multi = np.array([5.0, 2.0, np.nan, 40.0, 0.0, 3.0, 2.1, 0.0, 50.0])
+    k = kinds.star_kind(g, still, excess, scatter, multi)
+    assert k.tolist() == ["close pair", "hot dwarf", "M dwarf", "close pair", "flux excess",
+                          "close pair", "close pair", "no colour", "no measurable motion"]
+    assert order("flux excess") < order("close pair") < order("no measurable motion")
 
 
 def test_rank_measures_fades_against_the_same_kind_of_stars_brightening():
@@ -809,6 +815,22 @@ def test_a_split_run_reranked_and_combined_reads_in_the_order_of_one_run(tmp_pat
     assert ss.main(["restrength", "--run", str(tmp_path / "LC"), "--rule", rule]) == 0
     again = pd.read_parquet(tmp_path / "LC" / "fading.parquet")
     assert again["id"].tolist() == two["id"].tolist() and np.allclose(again["strength"], two["strength"])
+
+    # close pairs on lists ranked before cuts gave that kind: read after the single stars, in the same places
+    listed = set(again["id"]) | set(rise2["id"]) | set(pd.read_parquet(tmp_path / "LC" / "early.parquet")["id"])
+    first = again["id"].iloc[0]
+    ipd = pd.DataFrame({"source_id": sorted(listed), "ipd_frac_multi_peak": 0.0})
+    pd.concat([ipd, pd.DataFrame({"source_id": [1], "ipd_frac_multi_peak": [0.0]})]).iloc[1:].to_parquet(
+        tmp_path / "short.parquet", index=False)
+    assert ss.main(["pairs", "--run", str(tmp_path / "LC"), "--gaia", str(tmp_path / "short.parquet")]) == 1
+    ipd.loc[ipd["source_id"] == first, "ipd_frac_multi_peak"] = 30.0
+    ipd.to_parquet(tmp_path / "ipd.parquet", index=False)
+    assert ss.main(["pairs", "--run", str(tmp_path / "LC"), "--gaia", str(tmp_path / "ipd.parquet")]) == 0
+    paired = pd.read_parquet(tmp_path / "LC" / "fading.parquet")
+    assert paired["id"].tolist() == [*again["id"].iloc[1:], first]
+    assert paired["read_order"].tolist() == again["read_order"].tolist()
+    assert paired.set_index("id").loc[first, "kind"] == "close pair"
+    assert pd.read_parquet(tmp_path / "LC" / "cuts.parquet").set_index("id").loc[first, "kind"] == "close pair"
 
 
 def test_an_episode_the_shared_date_test_set_aside_gives_no_strength():
