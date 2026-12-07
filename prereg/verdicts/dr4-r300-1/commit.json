@@ -1,0 +1,19 @@
+{
+  "code_commit": "d926b9b55013e03e4ae1f3e43d0d3e239d10fdf5",
+  "committed_utc": "2026-12-07T20:41:00+00:00",
+  "n_verdicts": 330,
+  "plan_sha256": "9dfc565956de9004c5203962cc383c76a6bba76a88caafd0aaab714d54cf53b7",
+  "reviewer": {
+    "agent_type": "general-purpose",
+    "effort": "xhigh",
+    "harness": {
+      "remote-event-log": 330
+    },
+    "launch": {
+      "agent tool": 330
+    },
+    "model": "claude-opus-5-5"
+  },
+  "reviews_not_counted": 0,
+  "verdicts_sha256": "cbebcc643c719add9264e6eaa6f8fc8ac9b1db8cf4fe831493e8cfab4937de79"
+}
