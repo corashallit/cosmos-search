@@ -161,6 +161,18 @@ through the coordinator is not handed on. So on release day:
 3. The audit reads every transcript whatever the check said, and a review that was handed more than its task
    does not count. If the audit and the check disagree, launch one review, audit it, and launch the rest only
    when it counts. A wrong launch costs reviews, never a wrong verdict in the batch.
+4. A session without the Workflow tool, whose agent loop runs outside the container (DR4's batch R300,
+   2026-12-07, harness 2.1.337), writes no subagent transcript to disk. There the reviews were launched one per
+   Agent call with the script's launch text verbatim, general-purpose, model `opus` (resolved to the adopted
+   model) and the adopted effort: the route of the calibration slow-cal-1 itself. A small probe with the check's
+   text went first. The transcripts were rebuilt from the session's event log (`list_events`, saved page by
+   page) by `scripts/remote_transcripts.py` and audited as usual. The log has no per-turn effort (the launch's is
+   recorded) and no final output count (`launches.json` estimates it from the hand-back request).
+
+A review file longer than one Read returns (a token limit: DR4's files of 44 kB and more came back cut, DR3's of
+at most 42 kB whole) is read by the reviewer in parts, with an offset. The audit counts a review whose Reads are
+all of its own file and together show every line of it, then one Write; a review whose Reads miss lines does not
+count, however many Reads it made (`scripts/stage_a_audit.py`).
 
 Machines:
 
