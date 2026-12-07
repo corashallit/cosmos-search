@@ -41,6 +41,20 @@ within this kind q_kind is not a share of chance fades. They stay on the lists a
 of moving star. A star with an excess below zero (BP and RP light missing for its G) brightens instead; the
 reference centres those and they fill the lists no faster than other stars, so they keep their kind.
 
+Close pairs are a kind of their own too (`MULTI_PEAK_MAX`): stars whose Gaia windows show a second peak in more
+than 2% of their transits (ipd_frac_multi_peak, the threshold of `fallback.clean`), a companion closer than
+about an arcsecond. Which of the two falls in G's window, and how much of each, depends on the scan direction,
+so their G flux jumps with it and a set of visits at one scan angle reads as an episode or a repeat. On DR4's
+whole-sky fading list (2026-12-07) they were 12.5% of the 175,927 kept stars, but 42% of those past 5 times a
+threshold, 78% past 10 and 93% past 20; among the 1,000 strongest FGK dwarfs, 522. The other surveys' checks
+over Gaia's own dates (`slow_checks.py`, same_years) saw the change in none of them (0 seen, 64 not seen) and
+in 87 of the other 478 (8 not seen). Many have far fewer visits than other stars of their sky (a median of 13
+among the 313 of the 1,000 with 25 or fewer visits, all of them close pairs), as transits go to the companion
+or to a duplicate source. RUWE alone marks no such failure: the 44 of the 1,000 with RUWE >= 1.4 and no second
+peak were seen 8 times and not seen none. They brighten as readily as they fade (among FGK dwarfs past 10 times a
+threshold, 813 of 1,041 fades and 1,290 of 1,421 brightenings). Before this kind they took 522 of the first
+1,000 places.
+
 Reading order: kinds in READ_ORDER (ordinary dwarfs with good parallaxes first), stars whose variability class
 explains a fade (`explained`) after the others, then q_kind, then strongest, then brightest first.
 
@@ -66,10 +80,13 @@ FGK = (0.5, 1.8)             # BP-RP range of FGK dwarfs; bluer are "hot dwarf",
 EXCESS_MAX = 0.05            # a flux excess above this makes a star of the kind "flux excess", where it is also
 EXCESS_SIGMAS = 2.0          # above this many times the flux ratio's scatter at the star's magnitude and colour
 
+MULTI_PEAK_MAX = 2.0         # ipd_frac_multi_peak (percent of transits) above this makes a star of the kind "close pair"
+
 EXPLAINS_NOTHING = frozenset({"SOLARLIKE"})  # variability classes that do not explain a fade (see above)
 
 READ_ORDER = ("FGK dwarf", "M dwarf", "hot dwarf", "giant or subgiant", "white dwarf or subluminous",
-              "parallax too uncertain", "no colour", "no astrometry", "flux excess", "no measurable motion")
+              "parallax too uncertain", "no colour", "no astrometry", "flux excess", "close pair",
+              "no measurable motion")
 
 
 def absolute_magnitude(g, parallax):
@@ -78,12 +95,13 @@ def absolute_magnitude(g, parallax):
         return np.asarray(g, float) + 5 * np.log10(np.asarray(parallax, float)) - 10
 
 
-def star_kind(df, still=None, excess=None, scatter=None):
+def star_kind(df, still=None, excess=None, scatter=None, multi_peak=None):
     """Kind of each star (a name in READ_ORDER) from parallax, parallax_error, bp_rp and G (phot_g_mean_mag, else
     g_mag). excess, scatter: each star's flux excess and the scatter of the flux ratio at its magnitude and
     colour (`summary.flux_excess`; NaN where it has none): stars above EXCESS_MAX and EXCESS_SIGMAS x scatter
-    are "flux excess" whatever their parallax and colour. still: boolean array of stars with no measurable
-    motion (`search.motion`), which take that kind whatever else they are."""
+    are "flux excess" whatever their parallax and colour. multi_peak: ipd_frac_multi_peak (NaN where unknown):
+    stars above MULTI_PEAK_MAX are "close pair", whatever else they are but still. still: boolean array of stars
+    with no measurable motion (`search.motion`), which take that kind whatever else they are."""
     g = df["phot_g_mean_mag"] if "phot_g_mean_mag" in df else df["g_mag"]
     plx, err = df["parallax"].to_numpy(float), df["parallax_error"].to_numpy(float)
     c = df["bp_rp"].to_numpy(float)
@@ -103,9 +121,17 @@ def star_kind(df, still=None, excess=None, scatter=None):
         floor = EXCESS_MAX if scatter is None else np.fmax(EXCESS_MAX, EXCESS_SIGMAS * np.asarray(scatter, float))
         with np.errstate(invalid="ignore"):
             kind[np.asarray(excess, float) > floor] = "flux excess"
+    if multi_peak is not None:
+        kind[close_pair(multi_peak)] = "close pair"
     if still is not None:
         kind[np.asarray(still, bool)] = "no measurable motion"
     return pd.Series(kind, index=df.index, name="kind")
+
+
+def close_pair(multi_peak):
+    """Whether each star is a close pair: ipd_frac_multi_peak above MULTI_PEAK_MAX (False where unknown)."""
+    with np.errstate(invalid="ignore"):
+        return np.asarray(multi_peak, float) > MULTI_PEAK_MAX
 
 
 def explained(vari_class):

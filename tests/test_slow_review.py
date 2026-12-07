@@ -207,6 +207,35 @@ def test_review_files_for_the_stars_the_checks_covered(run, capsys):
     assert any(p["tests"]["eclipsing_binary"].get("period_d") == pytest.approx(31.7) for p in with_test)
 
 
+def test_few_epochs_are_left_out_and_n_takes_the_first_stars_to_read(run):
+    """A star the pass scored on 8 or 9 G epochs gets no review file (a file shows a band from 10; such a star
+    stopped the DR4 batch, 2026-12-07), and --n takes the list's reading order where it has one."""
+    tmp, args = run
+    few = BASE + 15
+    lc = lightcurve(np.random.default_rng(4), few, None, n_visits=5)
+    lc = lc.drop(index=lc.index[lc["band"] == "G"][:1])            # 9 G epochs, 10 in BP and RP
+    write_lightcurves([lc], tmp / "R" / "lightcurves" / "c.parquet")
+    L = tmp / "L"
+    fading = pd.read_parquet(L / "fading.parquet")
+    row = fading[fading["id"] == FADE].assign(id=few, strength=20.0)
+    fading = pd.concat([fading, row], ignore_index=True)
+    # reading order: FADE first although DIP is stronger (as a close pair is read after a weaker single star)
+    fading["read_order"] = fading["id"].map({FADE: 0, few: 1, DIP: 2, FAILED: 3, NOT_KEPT: 4})
+    fading.to_parquet(L / "fading.parquet", index=False)
+    checks_ = pd.read_csv(L / "checks" / "checks.csv")
+    checks_ = pd.concat([checks_, checks_[checks_["source_id"] == FADE].assign(source_id=few)], ignore_index=True)
+    checks_.to_csv(L / "checks" / "checks.csv", index=False)
+    gaia = pd.read_parquet(tmp / "gaia.parquet")
+    pd.concat([gaia, gaia[gaia["source_id"] == FADE].assign(source_id=few)]).to_parquet(tmp / "gaia.parquet", index=False)
+    d = tmp / "D"
+    assert slow_review.main(args) == 0
+    assert {k["source_id"] for k in json.loads((d / "key.json").read_text())} == {DIP, FADE}
+    left = pd.read_csv(d / "left_out.csv").set_index("source_id")["reason"]
+    assert left[few] == f"fewer than {vet.MIN_FILE_EPOCHS} G epochs"
+    assert slow_review.main([*args, "--n", "2", "--overwrite"]) == 0
+    assert {k["source_id"] for k in json.loads((d / "key.json").read_text())} == {FADE}
+
+
 def test_reviewed_list_after_the_verdicts(run, capsys):
     tmp, args = run
     d = tmp / "D"

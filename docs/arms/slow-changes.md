@@ -955,11 +955,28 @@ The first two lists together are 3,791 stars: one to four hours of DataLink at 1
    variability class of every star above strength 1 either way (the run's one catalogue query, through
    `targets.releases`, so DR4's table names are in one place). It marks stars with no measurable motion as
    `still` (quasars, galaxies, stars in other galaxies), gives each star its kind (`kinds.star_kind`; stars
-   with a BP/RP flux excess are a kind of their own) and each fade its standing against the brightenings of the
+   with a BP/RP flux excess and close pairs are kinds of their own) and each fade its standing against the brightenings of the
    same kind (`q_kind`), adds whether each fade's G change agrees with BP and RP (`band_verdict`, "G against BP
    and RP" below), and writes the fading list in reading order: ordinary dwarfs with good parallaxes first, stars
-   without a variability class before those with one, stars with a flux excess after every other moving star.
-   `L/cuts_summary.json` has the fading and brightening counts above each strength by kind of star.
+   without a variability class before those with one, stars with a flux excess and then close pairs after every
+   other moving star. `L/cuts_summary.json` has the fading and brightening counts above each strength by kind of
+   star. A run ranked before close pairs were a kind (DR4's whole-sky run of 2026-12-05/06) takes them with
+   `slow_search.py pairs --run L --gaia ROWS` (ROWS: source_id and ipd_frac_multi_peak of every listed star).
+
+   **Close pairs (2026-12-07).** A star whose Gaia windows show a second peak in more than 2% of its transits
+   (`ipd_frac_multi_peak`, the threshold the DataLink fallback's `clean` used) has a companion within about an
+   arcsecond. How much of the pair falls in G's window depends on the scan direction, so its G flux jumps with
+   it, and visits at one scan angle read as an episode or a repeat. On DR4's joined fading list (175,927 kept
+   stars) they were 12.5%, but 42% past 5 times a threshold, 78% past 10 and 93% past 20, and 522 of the 1,000
+   strongest FGK dwarfs. Over Gaia's own years the other surveys' checks (`same_years`) saw none of those 522
+   change (0 seen, 64 not seen, the rest without data or undecided) and saw 87 of the other 478 (8 not seen).
+   All 313 of the 1,000 with 25 or fewer visits (median 13, against 52 for the single stars) are close pairs:
+   transits go to the companion or to a duplicate source. RUWE alone marks no such failure (the 44 with RUWE at
+   least 1.4 and no second peak: 8 seen, none not seen), so it is not part of the kind. They brighten as readily
+   as they fade: among FGK dwarfs past 10 times a threshold they were 813 of 1,041 fades and 1,290 of 1,421
+   brightenings (past 20: 207 of 226, 547 of 556), so without them the single dwarfs' fades outnumber their
+   brightenings there (228 against 131; past 5, 3,345 against 2,705). With `pairs` the joined
+   lists hold 11,792 close pairs among the fading stars, 12,715 among the rising ones and 146 in `early`.
 6. If the bulk files are late or absent: `slow_fallback.py` ("DataLink fallback list" below) gives the order in
    which to fetch light curves one star at a time, and `slow_search.py pass --lightcurves DIR` scores whatever
    has arrived. `slow_search.py select`, the earlier archive-side choice of stars, is kept only for comparison:

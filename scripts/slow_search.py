@@ -774,14 +774,60 @@ def restrength_cmd(a):
             print(f"{name}: {int((d['strength'] < before - 1e-6).sum())} of {len(d)} stars' strength came from a set-aside "
                   f"episode; {int((d['strength'] <= 1).sum())} now at 1 or less", flush=True)
             if "read_order" in d:  # reading order within the list again, the strength now without those episodes
-                order = {k: i for i, k in enumerate(kinds.READ_ORDER)}
-                key = pd.DataFrame({"k": d["kind"].map(order).fillna(len(order)).to_numpy(),
-                                    "c": kinds.explained(d["vari_class"]), "q": d["q_kind"].to_numpy(),
-                                    "f": -d["strength"].to_numpy(), "g": d["phot_g_mean_mag"].to_numpy()})
-                pos = np.lexsort([key[c].to_numpy() for c in ("g", "f", "q", "c", "k")])
-                d = d.iloc[pos].reset_index(drop=True)
-                d["read_order"] = np.sort(d["read_order"].to_numpy())
+                d = placed_again(d, name)
         lists[name] = d
+    write_lists(run, lists, pd.read_parquet(run / "flags.parquet"), pd.read_parquet(run / "reference.parquet"))
+    return 0
+
+
+def placed_again(d, name):
+    """A ranked list's stars in reading order again after their kind or strength changed, in the places its
+    read_order (rise_order on the rising list) already holds, so that they stay places of the whole run: by
+    READ_ORDER, unexplained before explained by class, q_kind, strongest, brightest (`kinds.rank`); on the rising
+    list brightenings past their threshold first, READ_ORDER, unexplained first, strongest. q_kind is not
+    estimated again (that needs every machine's stars)."""
+    order = {k: i for i, k in enumerate(kinds.READ_ORDER)}
+    k = d["kind"].map(order).fillna(len(order)).to_numpy()
+    c = kinds.explained(d["vari_class"])
+    if name == "rising":
+        r = d["rise_strength"].to_numpy(float)
+        pos, col = np.lexsort([-r, c, k, ~(r > 1)]), "rise_order"
+    else:
+        pos = np.lexsort([d["phot_g_mean_mag"].to_numpy(float), -d["strength"].to_numpy(float),
+                          d["q_kind"].to_numpy(float), c, k])
+        col = "read_order"
+    d = d.iloc[pos].reset_index(drop=True)
+    d[col] = np.sort(d[col].to_numpy())
+    return d
+
+
+def pairs_cmd(a):
+    """Close pairs (`kinds.close_pair`: ipd_frac_multi_peak above 2%) as a kind of their own, on a run whose lists
+    were ranked before `cuts` gave that kind (2026-12-07), from catalogue rows fetched for its listed stars
+    (--gaia: source_id, ipd_frac_multi_peak). Each list is placed again in reading order (`placed_again`), and
+    cuts.parquet takes the new kinds. Stars with no measurable motion keep that kind."""
+    run = Path(a.run)
+    g = pd.read_parquet(a.gaia, columns=["source_id", "ipd_frac_multi_peak"]).drop_duplicates("source_id")
+    g = g.set_index("source_id")["ipd_frac_multi_peak"]
+    lists, pair_ids = {}, set()
+    for name in ("fading", "early", "rising"):
+        d = pd.read_parquet(run / f"{name}.parquet")
+        missing = int((~d["id"].isin(g.index)).sum())
+        if missing:
+            print(f"--gaia has no row for {missing} of {len(d)} stars of {name}.parquet: fetch them first",
+                  file=sys.stderr)
+            return 2
+        pair = kinds.close_pair(g.reindex(d["id"].to_numpy()).to_numpy()) & (d["kind"] != "no measurable motion").to_numpy()
+        before = int((d["kind"] == "close pair").sum())
+        d.loc[pair, "kind"] = "close pair"
+        pair_ids |= set(d.loc[pair, "id"].tolist())
+        print(f"{name}: {int(pair.sum())} of {len(d)} stars are close pairs ({before} before)", flush=True)
+        lists[name] = placed_again(d, name) if ("rise_order" if name == "rising" else "read_order") in d else d
+    cuts = run / "cuts.parquet"
+    if cuts.exists():
+        c = pd.read_parquet(cuts)
+        c.loc[c["id"].isin(pair_ids).to_numpy() & (c["kind"] != "no measurable motion").to_numpy(), "kind"] = "close pair"
+        c.to_parquet(cuts, index=False)
     write_lists(run, lists, pd.read_parquet(run / "flags.parquet"), pd.read_parquet(run / "reference.parquet"))
     return 0
 
@@ -856,7 +902,8 @@ def rerank_cmd(a):
 # -- cuts -------------------------------------------------------------------------------------------------------
 
 CUT_COLUMNS = ("astrometric_params_solved", *search.MOTION_COLUMNS, "phot_g_mean_mag", "bp_rp", "phot_bp_n_obs",
-               "phot_rp_n_obs", "phot_bp_n_blended_transits", "phot_rp_n_blended_transits", "best_class_name")
+               "phot_rp_n_obs", "phot_bp_n_blended_transits", "phot_rp_n_blended_transits", "best_class_name",
+               "ipd_frac_multi_peak")
 
 
 def star_rows(a, ids):
@@ -889,8 +936,9 @@ def cuts_cmd(a):
     - `still`: parallax and proper motion consistent with zero (`search.motion`): quasars, galaxies and stars in
       other galaxies, read as a list of their own;
     - `kind`: the kind of star from parallax, absolute magnitude and colour, with the stars that have a BP/RP
-      flux excess (the lists' `flux_excess` above 0.05 and above twice `flux_excess_scatter`) as a kind of their
-      own (`kinds.star_kind`), and `vari_class`, the release's variability class where it has one;
+      flux excess (the lists' `flux_excess` above 0.05 and above twice `flux_excess_scatter`) and close pairs
+      (ipd_frac_multi_peak above 2%) as kinds of their own (`kinds.star_kind`), and `vari_class`, the release's
+      variability class where it has one;
     - `q_kind`, `n_fade_kind`, `n_rise_kind`, `read_order` (`kinds.rank`): each fade against the brightenings of
       the same kind of star, and the order to read the list in: ordinary dwarfs first, stars whose variability
       class explains nothing (none, or SOLARLIKE: `kinds.explained`) before those with one that does, then
@@ -917,7 +965,8 @@ def cuts_cmd(a):
     m.insert(0, "id", listed["id"].to_numpy())
     m["blend"] = blend
     excess, scatter = (listed[c].to_numpy(float) if c in listed else None for c in ("flux_excess", "flux_excess_scatter"))
-    m["kind"] = kinds.star_kind(g, m["still"].to_numpy(), excess, scatter).to_numpy()
+    m["kind"] = kinds.star_kind(g, m["still"].to_numpy(), excess, scatter,
+                                g["ipd_frac_multi_peak"].to_numpy(float)).to_numpy()
     cls = g["best_class_name"].to_numpy()
     m["vari_class"] = [x if isinstance(x, str) and x.strip() else None for x in cls]
     stars = listed[["id", "strength", "rise_strength"]].assign(kind=m["kind"].to_numpy(),
@@ -1057,6 +1106,11 @@ def main(argv=None):
     t.add_argument("--run", required=True, help="a flag output (after cuts, rerank or combine)")
     t.add_argument("--rule", default=str(rule_v3.RULE_DIR))
     t.set_defaults(func=restrength_cmd)
+    p = sub.add_parser("pairs", help="close pairs as a kind of their own on lists ranked before cuts gave that "
+                                     "kind, from fetched catalogue rows")
+    p.add_argument("--run", required=True, help="a flag output (after cuts, rerank or combine)")
+    p.add_argument("--gaia", required=True, help="Parquet with source_id and ipd_frac_multi_peak of every listed star")
+    p.set_defaults(func=pairs_cmd)
     i = sub.add_parser("rank-input", help="rewrite a run's rank_input.parquet from its cuts.parquet (today's "
                                           "kinds.explained), without a catalogue query")
     i.add_argument("--run", required=True, help="this machine's flag output, after `cuts`")

@@ -126,13 +126,17 @@ def fading_rows(path, ids):
 
 def checked_stars(checks_dir, fading, n=None, keep_fetch_errors=False):
     """(stars to review, stars left out with the reason): the rows of checks.csv joined to their rows of the
-    fading list (a path, or a frame), strongest first."""
+    fading list (a path, or a frame), in the list's reading order (read_order) where it has one, else strongest
+    first; so --n takes the first N stars to read (close pairs, a kind read late, come after the single stars)."""
     c = pd.read_csv(Path(checks_dir) / "checks.csv")
     c["errors"] = c["errors"].fillna("").astype(str)
     f = fading.rename(columns={"id": "source_id"}) if isinstance(fading, pd.DataFrame) else \
         fading_rows(fading, c["source_id"])
     stars = c[["source_id", "errors", *[k for k in ECLIPSE_COLS if k in c]]].merge(f, on="source_id", how="left")
-    stars = stars.sort_values("strength", ascending=False, na_position="last")
+    if "read_order" in stars:
+        stars = stars.sort_values("read_order", na_position="last", kind="stable")
+    else:
+        stars = stars.sort_values("strength", ascending=False, na_position="last")
     left = [(int(s), "not on the fading list") for s in stars.loc[stars["by"].isna(), "source_id"]]
     stars = stars[stars["by"].notna()]
     if not keep_fetch_errors:
@@ -238,6 +242,10 @@ def build(stars, epochs, gaia, xm, neowise, ztf, release="dr4", with_eclipse=Fal
         ep = ep_of.get(sid)
         if ep is None or (ep["band"] == 0).sum() < detect.MIN_VISITS:
             left.append((sid, "no light curve among the run's kept light curves"))
+            continue
+        if (ep["band"] == 0).sum() < vet.MIN_FILE_EPOCHS:
+            # A star the pass scored on 8 or 9 visits; a review file shows a Gaia band only from MIN_FILE_EPOCHS.
+            left.append((sid, f"fewer than {vet.MIN_FILE_EPOCHS} G epochs"))
             continue
         if sid not in gaia.index:
             left.append((sid, "no gaia_source row"))

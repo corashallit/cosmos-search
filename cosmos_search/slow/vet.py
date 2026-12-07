@@ -26,6 +26,8 @@ BANDS = ("G", "BP", "RP", "ztf_g", "ztf_r", "ztf_i", "W1", "W2")
 SOURCE_KEYS = ("ra", "dec", "phot_g_mean_mag", "bp_rp", "parallax", "parallax_error", "ruwe", "ipd_frac_multi_peak",
                "phot_bp_rp_excess_factor")
 FLAVOURS = ("grey", "dust", "reemit", "temperature", "g_only")
+# Epochs a Gaia band needs to be shown in a review file; a star with fewer in G has no file (`scripts/slow_review.py`).
+MIN_FILE_EPOCHS = 10
 # The tests in every review file of the calibration (432 files of slow-cal-1, docs/vetting.md §14): what `tests`
 # returns. A file with any other test is not the kind of file the reviewer's rates were measured on (§7).
 CALIBRATED_TESTS = ("slow_change", "colour_of_change", "neowise_change", "ztf_after")
@@ -296,7 +298,7 @@ def candidate(candidate_id, row, epochs, source, context, neowise=None, ztf=None
     lcs = []
     for code, name in ((0, "G"), (1, "BP"), (2, "RP")):
         e = epochs[epochs["band"] == code].sort_values("t")
-        if len(e) < 10:
+        if len(e) < MIN_FILE_EPOCHS:
             continue
         lcs.append({"band": name, "time": e["t"].tolist(), "flux": (1 + e["frac_corr"]).tolist(),
                     "flux_err": e["err_frac"].tolist(), "meta": {"fov": e["fov"].astype(int).tolist()}})
