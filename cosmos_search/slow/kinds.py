@@ -51,7 +51,9 @@ over Gaia's own dates (`slow_checks.py`, same_years) saw the change in none of t
 in 87 of the other 478 (8 not seen). Many have far fewer visits than other stars of their sky (a median of 13
 among the 313 of the 1,000 with 25 or fewer visits, all of them close pairs), as transits go to the companion
 or to a duplicate source. RUWE alone marks no such failure: the 44 of the 1,000 with RUWE >= 1.4 and no second
-peak were seen 8 times and not seen none. Before this kind they took 522 of the first 1,000 places.
+peak were seen 8 times and not seen none. They brighten as readily as they fade (among FGK dwarfs past 10 times a
+threshold, 813 of 1,041 fades and 1,290 of 1,421 brightenings). Before this kind they took 522 of the first
+1,000 places.
 
 Reading order: kinds in READ_ORDER (ordinary dwarfs with good parallaxes first), stars whose variability class
 explains a fade (`explained`) after the others, then q_kind, then strongest, then brightest first.
