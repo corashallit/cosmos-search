@@ -2,7 +2,7 @@
 
 Small, self-contained files behind the post's figures: the shortlist funnel and infrared test, a 3-D map of about
 2 million Gaia DR4 stars that includes every standout star, and the DR4 light curves of the stars the post names
-(plus ZTF g for 475267474518966528). Built 2026-12-13 from the project's DR4 whole-sky search
+(plus ZTF for 475267474518966528 and 395460423754833792). Built 2026-12-13 from the project's DR4 whole-sky search
 (docs/release-day.md) and the ESA Gaia archive.
 
 Fetch any file at `https://raw.githubusercontent.com/corashallit/cosmos-search/main/blog-data/<file>`.
@@ -20,6 +20,8 @@ Fetch any file at `https://raw.githubusercontent.com/corashallit/cosmos-search/m
 | `lightcurves_dr4.csv` | Gaia DR4 epoch photometry (G, BP, RP) of those 15 stars | 4,570 |
 | `ztf_g_475267474518966528_differential.csv` | ZTF g of star 475 relative to 5 comparison stars on the same CCD quadrant (the series used to show the recovery) | 353 |
 | `ztf_g_475267474518966528_raw.csv` | The same ZTF g points as IRSA serves them (catflags = 0) | 353 |
+| `ztf_395460423754833792_differential.csv` | ZTF g and r of 395460423754833792 relative to 22-25 comparison stars on the same CCD quadrant, with a column scaled to Gaia's G | 3,220 |
+| `ztf_395460423754833792_raw.csv` | The same ZTF g and r points as IRSA serves them (catflags = 0) | 3,220 |
 | `stars_map_int16.bin` (+ `.json`) | 3-D star map: 2,006,085 random DR4 stars with good parallaxes, then the 15 standouts | 2,006,100 |
 | `stars_map_sample_100k.csv` | 100,000 random rows of the map as text, for a quick look | 100,000 |
 
@@ -46,7 +48,7 @@ this fast, 95 % upper limit), `dr4_limit_fraction`, `dr4_stars_in_region`, `dr4_
 `dr3_one_in` (DR3 trial field near Andromeda, 188,485 dwarfs).
 
 **standouts.csv**: `source_id` (Gaia DR4; Boyajian's star keeps its DR3 id), `label`, `role` (known answer,
-highlight, spotted star, artefact, other standout), `named_in_post`, `reading` (the project's one-line explanation),
+highlight, spotted star, unexplained, artefact, other standout), `named_in_post`, `reading` (the project's one-line explanation),
 `ra`, `dec` (deg, epoch 2016.0), `l`, `b` (Galactic, deg), `parallax`, `parallax_error` (mas),
 `parallax_over_error`, `phot_g_mean_mag`, `bp_rp`, `ruwe`, `teff` (K, Gaia's estimate), `phot_variable_best_class`,
 `distance_pc` (1000 / parallax), `x_pc`, `y_pc`, `z_pc` (same frame as the map), `n_dr4_epochs_G`, `map_index`
@@ -66,8 +68,8 @@ highlight, spotted star, artefact, other standout), `named_in_post`, `reading` (
 - `transit_id`, `fov` (1 or 2: which of Gaia's two telescopes), `n_obs` (CCDs averaged into the G point)
 
 Values are as published by ESA, with no drift correction. DR4 carries no marks for measurements rejected by the
-variability processing, so a few bad points remain; 395460423754833792 and 5967468449154291840 are in the list as
-likely processing artefacts.
+variability processing, so a few bad points remain; 5967468449154291840 is in the list as a likely processing
+artefact. (395460423754833792 was listed as one too, until ZTF showed that its fade is real: see below.)
 
 **ztf_g_475267474518966528_differential.csv**: `expid` (ZTF exposure), `yr`, `dmag_target` (star 475's g minus its
 own median, minus the median shift of 5 comparison stars on the same exposure; magnitudes, positive = fainter),
@@ -78,6 +80,26 @@ light reaches a minimum in early 2020 and has risen about 5 % since.
 
 **ztf_g_475267474518966528_raw.csv**: `expid`, `mjd`, `year`, `mag`, `mag_err`, `field`, `ccdid`, `qid` (ZTF object
 810106100003076).
+
+**ztf_395460423754833792_differential.csv**: `expid` (ZTF exposure), `year`, `filter` (g or r), `field` (ZTF field;
+773 and 805 are the main ones, 1774 a sparser secondary grid), `oid` (ZTF object), `dmag_target` (the star's
+magnitude minus its own median in that field and filter, minus the median shift of 22-25 comparison stars of similar
+brightness on the same exposure and CCD quadrant; positive = fainter), `dmag_check_star` (one comparison star treated
+the same way, to show the method's scatter), `n_comparison_stars`, `rel_flux_target` (10^(−0.4 × dmag_target)),
+`rel_flux_gaia_scale` (rel_flux_target scaled so that its median over the months ZTF shares with Gaia DR4,
+2018.15-2020.06, equals Gaia G's median `rel_flux` then, 0.8413; plot it on the same axis as the Gaia G curve in
+`lightcurves_dr4.csv`). Each field and filter has its own zero, so compare g with g and r with r.
+
+What it shows: between the first half of 2018 and 2019-20 the star faded 0.128 mag in g and 0.118 mag in r, while
+the check stars moved less than 0.001 mag (Gaia G over the same months: 0.156 mag). After 2021 it is 0.08 mag (g)
+and 0.07 mag (r) brighter than in 2019-20, so about half of the 2018 fading came back; over Gaia's whole span
+(2014.6-2016.5 to 2019-20) G fell 0.32 mag, 26 % in flux. ZTF began in March 2018, so it saw only the end of the
+fade. The project's survey check had marked the star "not seen": it compared ZTF with a step-shaped model of the
+fade that starts in August 2018, 1.5 years after the real fading began, and expected the whole 25 % drop inside
+ZTF's first months. The cause of the dimming is unknown.
+
+**ztf_395460423754833792_raw.csv**: `expid`, `mjd`, `year`, `filter`, `mag`, `mag_err`, `field`, `ccdid`, `qid`,
+`oid`, as IRSA serves them (catflags = 0).
 
 **stars_map_int16.bin**: little-endian int16, 5 values per star (10 bytes), 2,006,100 records:
 
@@ -113,5 +135,5 @@ kpc). `stars_map_int16.json` repeats this layout in machine-readable form.
 ## Rebuilding
 
 `build/` holds the scripts that made these files (they read the project's shared folder and the ESA archive with
-`GAIA_USER`/`GAIA_PASSWORD`): `build_small.py` (standouts, light curves, ZTF), `build_numbers.py` (funnel,
+`GAIA_USER`/`GAIA_PASSWORD`): `build_small.py` (standouts, light curves, ZTF of star 475), `build_ztf395.py` (ZTF of 395460423754833792), `build_numbers.py` (funnel,
 infrared, shortlist, occurrence limit), `build_map.py` (the map), `tap.py` (ESA TAP client).
