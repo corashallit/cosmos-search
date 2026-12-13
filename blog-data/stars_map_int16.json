@@ -1,0 +1,26 @@
+{
+  "file": "stars_map_int16.bin",
+  "dtype": "int16 little-endian",
+  "record": [
+    "x_pc",
+    "y_pc",
+    "z_pc",
+    "g_mmag",
+    "bp_rp_milli"
+  ],
+  "record_bytes": 10,
+  "n_stars": 2006100,
+  "n_random_sample": 2006085,
+  "standouts_first_index": 2006085,
+  "missing_bp_rp": -32768,
+  "frame": "heliocentric Galactic: +x toward the Galactic centre (l=0, b=0), +y toward l=90 deg, +z toward the north Galactic pole; parsecs",
+  "decode": {
+    "x_pc": "value",
+    "y_pc": "value",
+    "z_pc": "value",
+    "phot_g_mean_mag": "value / 1000",
+    "bp_rp": "value / 1000 (-32768 = missing)"
+  },
+  "selection": "SELECT l, b, parallax, phot_g_mean_mag, bp_rp FROM gaiadr4.gaia_source WHERE random_index < 15600000 AND parallax_over_error > 5 (then 1000/parallax <= 30,000 pc)",
+  "distance": "1000 / parallax (parallax in mas); parallax_over_error > 5 keeps distance errors under about 20 %"
+}

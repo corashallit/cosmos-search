@@ -1,0 +1,10 @@
+key,stage,count,note,kept_from_previous
+scored,Light curves scored,1820000000,"Every light curve in Gaia DR4's public bulk epoch-photometry files (33,470 files, 7.07 TB), scored 2026-12-05/06",
+dwarfs,FGK dwarfs searched,106503047,Sun-like (FGK) dwarfs brighter than G 19 in the occurrence-limit sample; 13.5 million blended with a neighbour left out,0.0585182
+kept,Fading dwarfs kept,175927,Fading FGK dwarfs kept on the search's whole-sky list,0.00165185
+checked,"Strongest, given automated checks",1000,"Strongest fades, checked against other surveys and WISE infrared",0.00568418
+single,Single stars (close pairs set aside),478,522 close pairs (two stars Gaia partly blends) set aside: other surveys saw 0 of 64 testable ones change,0.478
+reviewed,Blind-reviewed (+30 planted fakes),300,"300 strongest single-star fades, mixed with 30 planted fakes, each reviewed blind by a Claude agent on 2026-12-07",0.627615
+shortlisted,Shortlisted by reviewers,168,Probability of an interesting explanation >= 0.35; planted fakes shortlisted 22 of 30,0.56
+standouts,Standouts on reading,13,"Deepest dips, fades continuing after Gaia, infrared at odds with spots",0.077381
+highlights,Hold up best,4,"475267474518966528, 2187270236465786112, 548136615515059456, 5847248264412229760",0.307692

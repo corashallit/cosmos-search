@@ -1,0 +1,6 @@
+what,kind,w1_over_g_dimming,uncertainty,note
+Interstellar-type dust in front,prediction,0.07,,
+"Shortlisted stars, weighted mean (124 with W1 data)",measured,0.24,0.015,median 0.29; same in every G range from 11 to 19
+"Cooler surface on a sun-like star (5,800 K blackbody, small change)",prediction,0.34,,
+Cold starspots,prediction,0.5,,
+"Anything grey: opaque body, large-grain dust, an artificial structure",prediction,1.0,,
