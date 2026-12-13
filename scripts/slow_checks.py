@@ -26,7 +26,9 @@ Other surveys (--surveys, on by default; docs/arms/slow-changes.md "Other survey
 listed survey that this machine can reach (`cosmos_search.surveys`; ASAS-SN, which is read only when named, needs
 port 9006; a survey that cannot be read is named once at the start and left out), and compared
 with Gaia's change (`slow.independent`): `same_k`, `same_k_err` and `same_years` say whether the surveys saw
-Gaia's change over Gaia's own dates (1 the same change, 0 none; seen, not_seen, opposite, undecided, no_data),
+Gaia's change over Gaia's own dates (1 the same change, 0 none; seen, not_seen, opposite, undecided, no_data;
+the shape of the change is the star's own G light curve from --lightcurves, smoothed, `same_template` "gaia",
+and a straight line or a box only for a star with none there, "step"),
 `after` and its columns what they saw since Gaia's last visit, each also per survey (`<survey>_k`, ...), with
 `<survey>_dilution` the share of neighbours' light in that survey's beam. For stars brighter than TESS_MAX_G,
 `tess_amp` is the variability within a month from TESS (`surveys.tess_activity`), `tess_quiet` whether that is no
@@ -189,11 +191,13 @@ def without_lightcurve(cand, gep):
     return cand.loc[~cand["source_id"].isin(have), cols].sort_values("strength", ascending=False)
 
 
-def other_surveys(r, z, names, schema, with_tess, have=None, **options):
+def other_surveys(r, z, names, schema, with_tess, have=None, g=None, **options):
     """The comparison with other surveys for one candidate (module notes): (columns, epochs read, TESS rows per
     sector or None, error text). z: the star's ZTF epochs when already read (with their `group` column). have:
     the star's epochs from surveys read earlier, which those of `names` are added to before the comparison (ATLAS
-    answers long after the rest, `atlas_step`). options: {survey: {keyword: value}} for that survey's reader."""
+    answers long after the rest, `atlas_step`). g: its G epochs (`g_epochs`), whose smoothed light curve is the
+    shape of the change looked for over Gaia's dates (`independent.gaia_template`); without them a line or a box.
+    options: {survey: {keyword: value}} for that survey's reader."""
     row, err = {}, ""
     lc, failed = surveys.fetch_all(r, [s for s in names if s != "ztf"], **options)
     for s, e in failed.items():
@@ -212,7 +216,8 @@ def other_surveys(r, z, names, schema, with_tess, have=None, **options):
             err += f"neighbours: {e!r:.120}; "
     if names:
         row.update({f"{s}_dilution": v for s, v in c.items()})
-        row.update(ind.columns(ind.same_years(lc, change, c), ind.after(lc, change, c)))
+        template = ind.gaia_template(g["t"], g["flux"]) if g is not None and len(g) else None
+        row.update(ind.columns(ind.same_years(lc, change, c, template=template), ind.after(lc, change, c)))
     sectors = None
     if with_tess and r.phot_g_mean_mag < TESS_MAX_G:
         try:
@@ -283,7 +288,7 @@ def check_one(r, irsa, g=None, names=(), schema="gaiadr4", with_tess=False):
     lc = sectors = None
     if names or with_tess:
         t0 = time.time()
-        cols, lc, sectors, err = other_surveys(r, z, names, schema, with_tess)
+        cols, lc, sectors, err = other_surveys(r, z, names, schema, with_tess, g=g)
         row.update(cols)
         row["errors"] += err
         row["surveys_s"] = time.time() - t0
@@ -347,10 +352,10 @@ class Stopped(Exception):
     """The run was stopped while a star waited for ATLAS's answer."""
 
 
-def atlas_step(stars, row_of, lc_of, schema, save, at_once=ATLAS_AT_ONCE, log=print):
+def atlas_step(stars, row_of, lc_of, schema, save, at_once=ATLAS_AT_ONCE, log=print, g_of=None):
     """ATLAS for `stars` (candidate rows, strongest first), `at_once` at a time and in that order (module notes).
     row_of: {source_id: the star's row of the checks}, lc_of: {source_id: its epochs from the other surveys}; both
-    are updated with each answer, and save() is then called. A star ATLAS fails on keeps its row, with the error
+    are updated with each answer, and save() is then called. g_of: {source_id: G epochs}, as in `other_surveys`. A star ATLAS fails on keeps its row, with the error
     in `atlas_error` (empty after an answer), so that a later run asks again.
 
     On a stop (KeyboardInterrupt) the requests still waiting are ended at their next look at the queue, which
@@ -374,6 +379,7 @@ def atlas_step(stars, row_of, lc_of, schema, save, at_once=ATLAS_AT_ONCE, log=pr
             t0 = time.time()
             try:
                 cols, lc, _, err = other_surveys(r, None, ["atlas"], schema, False, have=lc_of.get(r.source_id),
+                                                 g=(g_of or {}).get(r.source_id),
                                                  atlas={"cache": True, "sleep": pause})
             except Exception as e:  # noqa: BLE001 (one star's failure is recorded and the next goes on)
                 cols, lc, err = {}, None, f"atlas: {e!r:.120}; "
@@ -424,7 +430,8 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=6, help="stars checked at once (IRSA and ZTF fetches)")
     ap.add_argument("--lightcurves", action="append",
                     help="the run's kept light curves (`slow_search.py pass` R/lightcurves): adds the eclipsing-"
-                         "binary check on G and ZTF. Repeatable: a second directory (light curves fetched through "
+                         "binary check on G and ZTF, and gives the other-survey comparison the shape of Gaia's "
+                         "change. Repeatable: a second directory (light curves fetched through "
                          "DataLink) covers listed stars the pass kept no light curve for (fainter than G 19)")
     ap.add_argument("--surveys", default=",".join(s for s in surveys.DEFAULT if s != "atlas"),
                     help="other surveys to compare Gaia's change with, comma-separated, or none; asassn is read "
@@ -480,9 +487,11 @@ def main(argv=None):
         cand, old, lc_of_old = written(out, fading, a.schema)
         rows.extend(old)
         lc_of.update(lc_of_old)
+        gep = g_epochs(a.lightcurves, cand["source_id"]) if a.lightcurves else None
+        g_of = dict(tuple(gep.groupby("source_id"))) if gep is not None else {}
         print(f"{len(rows)} stars in {out / 'checks.csv'}, {len(cand)} of them asked for here", flush=True)
     else:
-        cand = first_checks(a, out, fading, names, rows, lc_of, save)
+        cand, g_of = first_checks(a, out, fading, names, rows, lc_of, save)
     if with_atlas:
         first = atlas_first(cand, {row["source_id"]: row for row in rows}, a.atlas_n)
         print(f"ATLAS: {len(first)} stars, strongest first, {ATLAS_AT_ONCE} at a time, about one an hour. "
@@ -492,7 +501,7 @@ def main(argv=None):
         main_thread = threading.current_thread() is threading.main_thread()
         before = signal.signal(signal.SIGTERM, signal.default_int_handler) if main_thread else None
         try:
-            atlas_step(first, {row["source_id"]: row for row in rows}, lc_of, a.schema, save)
+            atlas_step(first, {row["source_id"]: row for row in rows}, lc_of, a.schema, save, g_of=g_of)
         finally:
             if main_thread:
                 signal.signal(signal.SIGTERM, before)
@@ -504,7 +513,8 @@ def main(argv=None):
 
 
 def first_checks(a, out, fading, names, rows, lc_of, save):
-    """Everything but ATLAS for the strongest stars: fills rows and lc_of, writes the files, returns the candidates."""
+    """Everything but ATLAS for the strongest stars: fills rows and lc_of, writes the files, returns (the
+    candidates, {source_id: G epochs})."""
     if a.n is None:
         a.n = max(len(fading), 1) if a.ids else 100
     if a.skip_still:
@@ -585,7 +595,7 @@ def first_checks(a, out, fading, names, rows, lc_of, save):
         if col in res:
             print(f"{col}: {res[col].value_counts().to_dict()}")
     print(f"{out / 'checks.csv'} and the epochs read are written: the steps that read them can start.", flush=True)
-    return cand
+    return cand, g_of
 
 
 if __name__ == "__main__":

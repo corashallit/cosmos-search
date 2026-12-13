@@ -416,7 +416,9 @@ def test_band_factor_follows_the_colour_of_the_change():
     blue = ind.band_factor("sm_u", -0.06, 0.004, -0.02, 0.004)
     red = ind.band_factor("sm_z", -0.06, 0.004, -0.02, 0.004)
     assert blue > 1.3 and red < 0.6                                               # reddening: more in the blue
-    assert ind.band_factor("sm_u", -0.5, 0.001, 0.001, 0.001) <= ind.BAND_FACTOR_RANGE[1]
+    assert ind.band_factor("sm_u", -0.5, 0.001, 0.001, 0.001) <= ind.BAND_FACTOR_RANGE[1]   # RP within errors of 0
+    assert ind.band_factor("sm_z", 0.082, 0.009, -0.081, 0.005) == 1.0           # opposite ways: colour unknown
+    assert ind.band_factor("sm_u", 0.035, 0.002, -0.0004, 0.001) > 1.3            # RP flat: a blue change
 
 
 def test_dilution_counts_neighbours_inside_the_beam():
@@ -566,6 +568,50 @@ def test_the_month_after_gaias_last_visit_counts_on_neither_side_of_an_open_epis
     b = ind.bins(ind.visits(lc), edges=[1200.0, 1800.0, 1830.0], floors={"ztf": 0.001})
     x = ind.predicted(b, change)
     assert np.isnan(x[b["t"].to_numpy() > 1800]).all() and np.isfinite(x[b["t"].to_numpy() < 1800]).all()
+
+
+def test_gaia_template_is_the_smoothed_light_curve():
+    rng = np.random.default_rng(16)
+    t = np.repeat(np.arange(0.0, 1800.0, 30.0), 3) + np.tile([0.0, 0.1, 0.2], 60)    # Gaia-like clumps of visits
+    flux = 2000 * np.where(t < 1200, 1.0, 0.9) + rng.normal(0, 4, len(t))            # any flux scale
+    flux[10] = 100.0                                                                  # one bad visit
+    tt, x = ind.gaia_template(t, flux)
+    assert np.all(np.diff(tt) > 0) and len(tt) == len(np.unique(t))
+    assert np.allclose(ind.template_at([100.0, 1700.0], (tt, x)), [0.0, -0.1], atol=0.01)    # from the median
+    assert abs(x[np.searchsorted(tt, t[10])]) < 0.01                                   # the bad visit smoothed away
+    assert ind.template_at([-500.0, 5000.0], (tt, x)) == pytest.approx([x[0], x[-1]])  # held beyond Gaia's dates
+    assert ind.gaia_template(t[:5], flux[:5]) is None
+    v = pd.DataFrame({"survey": "ztf", "band": "ztf_r", "group": "a", "t": [10.0, 20.0, 30.0],
+                      "flux": [1.0, 1.0, 1.0], "err": [0.01, 0.01, 0.02], "n": 1, "x": [0.0, -0.3, -0.6]})
+    b = ind.bins(v, floors={"ztf": 0.001})
+    assert b["x"].iloc[0] == pytest.approx((0.0 - 0.3 - 0.6 / 4) / 2.25)               # weighted like the fluxes
+
+
+def test_a_gradual_fade_is_seen_through_gaias_light_curve_where_a_box_misses_it():
+    # Gaia: flat to day 600, a linear fade of 20% to day 1400, flat to its last visit on day 1800. The search put
+    # the episode's start at day 1100, partway down. A survey from day 1000 sees the same light curve.
+    rng = np.random.default_rng(17)
+    shape = lambda t: 1 - 0.2 * np.clip((np.asarray(t) - 600) / 800, 0, 1)
+    change = {**EPISODE, "depth": 0.2, "t0": 1100.0, "t1": 1800.0, "to_end": True}
+    g = np.arange(0.0, 1800.0, 20.0)
+    template = ind.gaia_template(g, shape(g) + rng.normal(0, 0.003, len(g)))
+    t = np.arange(1000.0, 3000.0, 2.0)
+    lc = epochs(rng, t, shape(t), survey="ztf", band="ztf_r", err=0.01)
+    box = ind.same_years(lc, change, floors={"ztf": 0.003})
+    assert box["ztf"]["k"] < 0.5 and box["ztf"]["verdict"] != "seen" and box["all"]["template"] == "step"
+    own = ind.same_years(lc, change, floors={"ztf": 0.003}, template=template)
+    assert own["ztf"]["k"] == pytest.approx(1.0, abs=3 * own["ztf"]["k_err"]) and own["ztf"]["verdict"] == "seen"
+    assert own["ztf"]["chi2_dof"] < 2 < box["ztf"]["chi2_dof"]   # the box does not fit the survey's fluxes
+    assert own["all"]["template"] == "gaia"
+    assert ind.columns(own, {"all": {"verdict": "no_data"}})["same_template"] == "gaia"
+    flat = ind.same_years(epochs(rng, t, 1.0, survey="ztf", band="ztf_r", err=0.01), change,
+                          floors={"ztf": 0.003}, template=template)["ztf"]
+    assert flat["verdict"] == "not_seen"                          # a star that did not fade is still told apart
+    # a trend: the light curve gives the line back
+    line = ind.gaia_template(g, 1 + TREND["slope"] * g / 365.25)
+    lc = epochs(rng, nightly(), 1 + TREND["slope"] * nightly() / 365.25)
+    r = ind.same_years(lc, TREND, floors=FLOORS, template=line)["skymapper"]
+    assert r["verdict"] == "seen" and r["k"] == pytest.approx(1.0, abs=0.15)
 
 
 def test_a_level_difference_is_never_known_better_than_the_surveys_own_drift():
