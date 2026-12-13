@@ -1304,6 +1304,17 @@ deep in BP as in RP is expected deeper in u and shallower in z). A bin's error i
 measured on constant stars, in quadrature; if the bins scatter about the fit by more than that, the error of k
 grows by the same factor, and it is widened by Student's t for the few bins it rests on.
 
+**The shape of Gaia's change (2026-12-13).** Over Gaia's dates the change a survey should see is the star's own G
+light curve, smoothed by a 90-day running median and read at each survey visit (`independent.gaia_template`,
+`same_template` "gaia"; from `--lightcurves`). Before, it was a straight line for a trend and a box for an
+episode, the full depth from the episode's start to its end, and that is still the fallback for a star with no G
+light curve (`same_template` "step"). The box fails on gradual fades: the search's episode start falls partway
+down the fade, so a survey whose dates begin near it sees only the part still to come, and a precise k well below
+1 reads `not_seen` for a real fade. Gaia DR4 395460423754833792 faded 9% in late 2016 and 18% more through 2018;
+its episode start was 2018-08-01, ZTF began in 2018-03, and on ZTF's dates the box predicts 0.45 of the change
+that Gaia's own visits show, so ZTF's correct measurement read as "not seen" and the fade was taken for a Gaia
+fault. The re-run of the DR4 shortlist with the light curve is in the log below.
+
 **Measured on constant stars.** 640 Gaia DR3 stars that DPAC does not call variable, with RUWE < 1.4 and a G
 scatter below the median of their magnitude, |b| > 10°, in four G ranges from 11 to 18.5
 (`configs/surveys/constants-*.csv`; `scripts/survey_calibrate.py`). The floor is the scatter of 180-day bin means

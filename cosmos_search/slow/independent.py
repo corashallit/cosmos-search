@@ -39,6 +39,15 @@ A trend's error also carries TREND_FLOOR, the survey's own drift over years: ZTF
 scatter by more than their bin errors predict once six years of data bring those down to 0.06% per year. An
 episode's depth and recovery carry LEVEL_FLOOR for the same reason.
 
+The shape of Gaia's change over its own dates. With Gaia's G light curve at hand (`gaia_template`), the change a
+survey should see at each visit is that light curve itself, smoothed over TEMPLATE_DAYS and read at the visit's
+date, then averaged into bins with the same weights as the survey's fluxes. Without it, a trend is a straight line
+and an episode a box: the full depth from its start (dim_t0) to its end, nothing outside. The box is wrong for a
+gradual fade: the episode's start falls partway down it, so a survey whose dates begin near that start sees only
+the part of the change still to come, and a well-measured k well below 1 reads "not_seen" for a fade that is real
+(Gaia DR4 395460423754833792, 2026-12-13: on ZTF's dates the box predicts 0.45 of the change that Gaia's own
+visits show). The light curve has no such shape to choose.
+
 Verdicts leave a margin for the band factor and the dilution, neither of which is known to better than tens of
 percent: "opposite" is a change of the other sign; "not_seen" needs the survey to rule out even half of Gaia's
 change (k + K_SIGMA errors < HALF), which includes a well-measured change in Gaia's direction that is much
@@ -70,6 +79,10 @@ TREND_FLOOR = 0.001
 # by 0.34% on constant stars where the bin errors predict 0.27% (2026-11-11, 227 stars of G 13-18.5): 0.19% more
 # in quadrature. Without it 7 of the 227 read as "fainter" than a made-up dimming of 5%.
 LEVEL_FLOOR = 0.002
+# Gaia's G light curve as the shape of its change (`gaia_template`): a running median over this many days, which
+# keeps a change that takes a season and averages away rotation and single bad visits.
+TEMPLATE_DAYS = 90.0
+TEMPLATE_MIN_EPOCHS = 10
 BP_UM, RP_UM, G_UM = BAND_WAVELENGTH_UM["BP"], BAND_WAVELENGTH_UM["RP"], BAND_WAVELENGTH_UM["G"]
 
 # Scatter of 180-day bin means on constant stars beyond their quoted errors, as a fraction of the flux, measured
@@ -151,8 +164,9 @@ def visits(lc, gap=VISIT_GAP_DAYS):
 def bins(v, edges=(), width=BIN_DAYS, floors=SEASON_FLOOR):
     """Visits averaged into bins of `width` days per survey, band and group, never across one of `edges` (BTJD:
     Gaia's first and last visit, an episode's start and end). A bin's error is the larger of its formal error and
-    the scatter of its visits over sqrt(n), with the survey's season floor added in quadrature."""
-    cols = ["survey", "band", "group", "t", "flux", "err", "n"]
+    the scatter of its visits over sqrt(n), with the survey's season floor added in quadrature. A column `x` in the
+    visits (Gaia's change at each visit, `same_years`) is averaged with the same weights as the fluxes."""
+    cols = ["survey", "band", "group", "t", "flux", "err", "n"] + (["x"] if "x" in v else [])
     if not len(v):
         return pd.DataFrame(columns=cols)
     edges = np.sort(np.asarray([e for e in edges if np.isfinite(e)], float))
@@ -167,10 +181,16 @@ def bins(v, edges=(), width=BIN_DAYS, floors=SEASON_FLOOR):
         b = np.floor((t - start) / width)
     d = v.assign(_seg=seg, _bin=b.astype(np.int64), _w=1 / v["err"].to_numpy(float) ** 2)
     d["_wf"], d["_wt"] = d["_w"] * d["flux"], d["_w"] * d["t"]
+    extra = {}
+    if "x" in d:
+        d["_wx"] = d["_w"] * d["x"]
+        extra = {"swx": ("_wx", "sum")}
     g = d.groupby(["survey", "band", "group", "_seg", "_bin"], sort=True)
     out = g.agg(sw=("_w", "sum"), swf=("_wf", "sum"), swt=("_wt", "sum"), n=("flux", "size"),
-                sd=("flux", "std")).reset_index()
+                sd=("flux", "std"), **extra).reset_index()
     out["flux"], out["t"] = out["swf"] / out["sw"], out["swt"] / out["sw"]
+    if "x" in d:
+        out["x"] = out["swx"] / out["sw"]
     err = 1 / np.sqrt(out["sw"].to_numpy())
     sd = out["sd"].to_numpy(float) / np.sqrt(out["n"].to_numpy())
     err = np.where(out["n"].to_numpy() >= 3, np.maximum(err, np.nan_to_num(sd)), err)
@@ -296,16 +316,52 @@ def episode_window(change):
     return t0, t1, t0 <= change["t_first"], open_end
 
 
-def predicted(b, change, c=None):
+def gaia_template(t, flux, width=TEMPLATE_DAYS, min_epochs=TEMPLATE_MIN_EPOCHS):
+    """Gaia's own G light curve as the shape of its change (module notes): (times, x), x the running median of the
+    flux over `width` days centred on each epoch, as a fraction of the median of all epochs, minus 1; one point per
+    distinct time, in time order. None with fewer than `min_epochs` good epochs. Like the surveys' groups
+    (`surveys.table`), the light curve is scaled by its median, so for a survey whose dates match Gaia's the two
+    fractions agree; where a survey's group sits mostly in one state its median differs from Gaia's by up to the
+    depth, and k by that factor, well inside the margin the verdicts leave.
+
+    t: BTJD of the G epochs; flux: their fluxes (any scale)."""
+    t, f = np.asarray(t, float), np.asarray(flux, float)
+    ok = np.isfinite(t) & np.isfinite(f) & (f > 0)
+    if ok.sum() < min_epochs:
+        return None
+    t, f = t[ok], f[ok]
+    order = np.argsort(t, kind="stable")
+    t, f = t[order], f[order] / np.median(f)
+    lo = np.searchsorted(t, t - width / 2, side="left")
+    hi = np.searchsorted(t, t + width / 2, side="right")
+    sm = np.array([np.median(f[a:b]) for a, b in zip(lo, hi)])
+    tt, first = np.unique(t, return_index=True)
+    return tt, sm[first] - 1
+
+
+def template_at(t, template):
+    """Gaia's change from `gaia_template` at times t (BTJD), held at its first and last value beyond its dates."""
+    tt, x = template
+    return np.interp(np.asarray(t, float), tt, x)
+
+
+def predicted(b, change, c=None, template=None):
     """Gaia's change at each bin for k = 1: a fraction of the group's flux, scaled by the band factor and divided
-    by 1 + c for the bin's survey (c: {survey: dilution}). Bins outside Gaia's dates get NaN, as do those in the
-    padding next to an episode still open at that end (`episode_window`)."""
+    by 1 + c for the bin's survey (c: {survey: dilution}). Bins outside Gaia's dates get NaN. With a `template`
+    (`gaia_template`) the change is Gaia's smoothed light curve, read from the bins' `x` column where `same_years`
+    averaged it over each bin's visits, else at the bins' mean dates. Without one it is the trend's line or the
+    episode's box, and the bins in the padding next to an episode still open at that end get NaN too
+    (`episode_window`)."""
     t = b["t"].to_numpy(float)
     inside = (t >= change["t_first"] - PAD_DAYS) & (t <= change["t_last"] + PAD_DAYS)
     f = np.array([band_factor(bd, change.get("d_bp", np.nan), change.get("e_bp", np.nan),
                               change.get("d_rp", np.nan), change.get("e_rp", np.nan)) for bd in b["band"]])
     dil = 1 + np.array([(c or {}).get(s, 0.0) for s in b["survey"]], float)
-    if change["kind"] == "trend":
+    if change["kind"] not in ("trend", "episode"):
+        return np.full(len(t), np.nan)
+    if template is not None:
+        m = b["x"].to_numpy(float) if "x" in b else template_at(t, template)
+    elif change["kind"] == "trend":
         m = change["slope"] * (t - change["t_first"]) / 365.25
     elif change["kind"] == "episode":
         t0, t1, open_start, open_end = episode_window(change)
@@ -319,20 +375,25 @@ def predicted(b, change, c=None):
     return np.where(inside, m * f / dil, np.nan)
 
 
-def same_years(lc, change, c=None, floors=SEASON_FLOOR):
+def same_years(lc, change, c=None, floors=SEASON_FLOOR, template=None):
     """Per survey and for all together: k over Gaia's own dates (module notes).
 
-    lc: a `surveys` table for one star. change: `gaia_change`. c: {survey: dilution}.
+    lc: a `surveys` table for one star. change: `gaia_change`. c: {survey: dilution}. template: Gaia's G light
+    curve as `gaia_template` returns it, the shape of the change to look for (module notes); None for the trend's
+    line or the episode's box.
     Returns {survey: dict(k, k_err, n_bins, n_groups, chi2_dof, verdict)} plus the key "all" (surveys combined as
-    independent measurements)."""
+    independent measurements, with "template": "gaia" or "step", which shape was used)."""
     if change["kind"] not in ("trend", "episode") or not len(lc):
         return {"all": {"k": np.nan, "k_err": np.nan, "verdict": "no_data"}}
     edges = [change["t_first"] - PAD_DAYS, change["t_last"] + PAD_DAYS]
     if change["kind"] == "episode":
         t0, t1, open_start, open_end = episode_window(change)
         edges += [t0, t1] + [change["t_first"]] * open_start + [change["t_last"]] * open_end
-    b = bins(visits(lc), edges=edges, floors=floors)
-    x = predicted(b, change, c)
+    v = visits(lc)
+    if template is not None:
+        v = v.assign(x=template_at(v["t"], template))
+    b = bins(v, edges=edges, floors=floors)
+    x = predicted(b, change, c, template)
     out = {}
     for s in pd.unique(b["survey"]):
         m = (b["survey"] == s).to_numpy()
@@ -342,7 +403,7 @@ def same_years(lc, change, c=None, floors=SEASON_FLOOR):
         r["verdict"] = verdict(r["k"], r["k_err"])
         out[str(s)] = r
     k, e = combine([(r["k"], r["k_err"]) for r in out.values()])
-    out["all"] = {"k": k, "k_err": e, "verdict": verdict(k, e)}
+    out["all"] = {"k": k, "k_err": e, "verdict": verdict(k, e), "template": "step" if template is None else "gaia"}
     return out
 
 
@@ -447,6 +508,8 @@ def columns(same, aft, prefix=""):
         if s == "all":
             row.update({f"{prefix}same_k": r["k"], f"{prefix}same_k_err": r["k_err"],
                         f"{prefix}same_years": r["verdict"]})
+            if "template" in r:
+                row[f"{prefix}same_template"] = r["template"]
         else:
             row.update({f"{prefix}{s}_k": r["k"], f"{prefix}{s}_k_err": r["k_err"], f"{prefix}{s}_bins": r["n_bins"],
                         f"{prefix}{s}_same": r["verdict"]})

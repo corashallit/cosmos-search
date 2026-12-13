@@ -63,6 +63,11 @@ def test_atlas_epochs_join_the_surveys_read_earlier(sc, monkeypatch):
     assert cols["skymapper_same"] == "seen" and cols["atlas_same"] == "seen" and cols["same_years"] == "seen"
     assert cols["atlas_after"] == "went_on" == cols["after"]
     assert cols["atlas_dilution"] == 0.0 and cols["skymapper_dilution"] == 0.0
+    assert cols["same_template"] == "step"                     # no G epochs: Gaia's change as a line
+    g = pd.DataFrame({"t": np.arange(T_FIRST, T_LAST, 20.0)})
+    g["flux"] = 1 + SLOPE * g["t"] / 365.25
+    own, _, _, _ = sc.other_surveys(r, None, ["atlas"], "gaiadr4", False, have=have, g=g, atlas={"cache": True})
+    assert own["same_template"] == "gaia" and own["same_years"] == "seen" and asked[-1][1] == {"atlas": {"cache": True}}
     # with nothing read earlier, ATLAS is compared alone
     alone, lc, _, _ = sc.other_surveys(r, None, ["atlas"], "gaiadr4", False)
     assert set(lc["survey"]) == {"atlas"} and "skymapper_same" not in alone and alone["atlas_same"] == "seen"
