@@ -30,6 +30,10 @@ ir.to_csv(f"{OUT}/infrared_ratio.csv", index=False)
 
 rv = pd.read_csv(f"{R}/results/dr4_r300_reviewed_stars.csv")
 s = rv[rv.shortlisted == True]
+# Over Gaia's dates, the other-survey labels of the re-run of 2026-12-13 (PR #132: Gaia's own light curve as the
+# shape of the change, and no colour scaling when BP and RP moved in opposite directions).
+recheck = pd.read_csv(f"{R}/results/survey_recheck_2026-12-13.csv").set_index("source_id")["during_gaia_now"]
+s = s.assign(other_surveys_during_gaia=s.source_id.map(recheck))
 keep = ["source_id", "G", "bp_rp", "distance_pc", "dr4_class", "fade_kind", "episode_depth", "trend_pct_per_yr",
         "BP_over_RP_dimming", "W1_change", "W1_err", "W1_pred_grey", "W1_pred_dust_in_front", "infrared_reading",
         "reviewers_top_explanation", "p_interesting", "other_surveys_during_gaia", "other_surveys_after_gaia"]
