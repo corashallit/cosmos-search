@@ -2,7 +2,8 @@
 
 Small, self-contained files behind the post's figures: the shortlist funnel and infrared test, a 3-D map of about
 2 million Gaia DR4 stars that includes every standout star, and the DR4 light curves of the stars the post names
-(plus ZTF for 475267474518966528 and 395460423754833792). Built 2026-12-13 from the project's DR4 whole-sky search
+(plus ZTF for 475267474518966528 and 395460423754833792), and the DR4 RVS epoch spectra of 6840450861648293504,
+the star of the 865 nm claim. Built 2026-12-13 from the project's DR4 whole-sky search
 (docs/release-day.md) and the ESA Gaia archive.
 
 Fetch any file at `https://raw.githubusercontent.com/corashallit/cosmos-search/main/blog-data/<file>`.
@@ -24,6 +25,8 @@ Fetch any file at `https://raw.githubusercontent.com/corashallit/cosmos-search/m
 | `ztf_395460423754833792_raw.csv` | The same ZTF g and r points as IRSA serves them (catflags = 0) | 3,220 |
 | `check_5967468449154291840_passes.csv` | Every DR4 pass of 5967468449154291840: relative G, BP, RP, on-board window truncation, scan angle | 59 |
 | `check_5967468449154291840.png` (+ `_dark.png`) | Figure: that star's G, BP and RP per pass, and BP/RP dimming against G on the passes that have all three | – |
+| `rvs_epoch_spectra_6840450861648293504.csv` | The 42 published Gaia DR4 RVS epoch spectra (846-870 nm) of TYC 5808-328-1, the 865 nm claim star, one row per wavelength sample, the two spike transits marked | 40,362 |
+| `rvs_transits_6840450861648293504.csv` | One row per RVS transit of that star (50), with CCD validity, whether a spectrum was published, and each spectrum's highest peak | 50 |
 | `stars_map_int16.bin` (+ `.json`) | 3-D star map: 2,006,085 random DR4 stars with good parallaxes, then the 15 standouts | 2,006,100 |
 | `stars_map_sample_100k.csv` | 100,000 random rows of the map as text, for a quick look | 100,000 |
 
@@ -116,6 +119,38 @@ at 7-25 % of normal and on no other pass: the star was then fainter than its nei
 (1.35 arcsec away, G 18.79). On the 8 dimmed passes with all three bands, BP lost the most light on 6. The
 check's notes are in the project folder blog-checks/5967468449154291840/.
 
+**rvs_epoch_spectra_6840450861648293504.csv**: Gaia DR4 6840450861648293504 = TYC 5808-328-1 (G 11.0), the star of
+the viral claim of two 865 nm flashes in 2016. One row per wavelength sample of each published RVS epoch spectrum:
+42 spectra × 961 samples, 846.000 to 870.000 nm in 0.025 nm steps. Columns: `transit_id`, `year` (decimal, from the
+barycentric time `obs_time_rv`), `wavelength_nm`, `flux` and `flux_error` (as ESA publishes them: normalised by the
+spectrum's median, so the continuum is near 1), `median_flux` (the median of the 42 spectra at that wavelength, the
+star's typical spectrum), `residual_sigma` ((flux − median_flux) / flux_error), `n_ccds` (CCD spectra averaged into
+that sample, 1-3), `spike` ("spike 1 (2016-11-14)", "spike 2 (2016-12-31)" or empty). The dips are the star's own
+absorption lines (the calcium triplet, here near 850.0, 854.4 and 866.4 nm, plus weaker ones). Each published spectrum is
+already the average of the transit's CCDs; DR4 publishes no single-CCD spectra, so a one-CCD event cannot be told
+apart from a real flash with these data.
+
+What it shows: both spike spectra peak at 865.575 nm, 0.25 and 0.36 above the median (3.8 and 4.1 times the error
+in that sample, raised over 3-5 neighbouring samples). They are the two largest single-sample peaks of the 42 spectra, and no
+other spectrum rises above 2.3 times its error at that wavelength. For scale, 11 of the 42 spectra have a peak of 3
+times the error or more somewhere in the band, at scattered wavelengths. Whether two peaks falling at the same
+wavelength is surprising is the claim's real question; independent community reviews on Skydex
+(https://skydex.org/tyc-5808-328-1-gaia-dr4-865nm-transient) put the chance of such a pair at 3 to 10 %.
+
+**rvs_transits_6840450861648293504.csv**: one row per RVS transit of the star in `gaiadr4.rvs_transit_description`
+(50); 42 have a published epoch spectrum (`has_epoch_spectrum`). Columns: `transit_id`, `date_utc` (to the minute),
+`year`, `spike`, `has_epoch_spectrum`, `combined_ccds`, `deblended_ccds` (CCDs whose spectrum was separated from a
+neighbour's), `is_contaminated`, and three per-CCD triples from ESA's table: `is_ccd_valid`, `ccd_invalid_reason`
+(ESA's code; 0 = valid), `ccd_used_in_combine`; then for each spectrum its highest sample: `peak_wavelength_nm`,
+`peak_sigma`, `peak_excess` (above the median spectrum), `rank_of_peak` (1 = largest of the 42),
+`sigma_at_865_575nm`, `median_flux_error`. The 8 transits without a spectrum have all three CCDs invalid (codes 29
+and 1) and no date here. Both spike transits used all three CCDs, none deblended or contaminated.
+
+Source: ESA's RVS epoch-spectrum "Golden Sample" bulk file that holds the star,
+https://cdn.gea.esac.esa.int/Gaia/gdr4/Golden_sample/RvsEpochSpectrumGoldenSample/data/region=B313/sector_001/RvsEpochSpectrumGoldenSample_B313_001_005.parquet
+(MD5 1aefef876de5261a11628e08a0c96023, matching ESA's `_MD5SUM.txt`; the Skydex page pointed to it while ESA's
+DataLink service was failing on 2026-12-13), and ESA TAP for the transit table.
+
 **stars_map_int16.bin**: little-endian int16, 5 values per star (10 bytes), 2,006,100 records:
 
 | Position | Value | Decode |
@@ -151,6 +186,7 @@ kpc). `stars_map_int16.json` repeats this layout in machine-readable form.
 
 `build/` holds the scripts that made these files (they read the project's shared folder and the ESA archive with
 `GAIA_USER`/`GAIA_PASSWORD`): `build_small.py` (standouts, light curves, ZTF of star 475), `build_ztf395.py` (ZTF of 395460423754833792), `build_numbers.py` (funnel,
-infrared, shortlist, occurrence limit), `build_map.py` (the map), `tap.py` (ESA TAP client), `check_5967.py`
+infrared, shortlist, occurrence limit), `build_map.py` (the map), `tap.py` (ESA TAP client), `build_rvs684.py` (the RVS
+spectra of 6840450861648293504: `python build_rvs684.py gold.parquet tdesc.csv`), `check_5967.py`
 (the figure of 5967468449154291840, from that star's rows of the DR4 bulk file named above:
 `python check_5967.py star.parquet OUT_PREFIX`, run with the repository on the path).
