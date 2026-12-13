@@ -416,7 +416,9 @@ def test_band_factor_follows_the_colour_of_the_change():
     blue = ind.band_factor("sm_u", -0.06, 0.004, -0.02, 0.004)
     red = ind.band_factor("sm_z", -0.06, 0.004, -0.02, 0.004)
     assert blue > 1.3 and red < 0.6                                               # reddening: more in the blue
-    assert ind.band_factor("sm_u", -0.5, 0.001, 0.001, 0.001) <= ind.BAND_FACTOR_RANGE[1]
+    assert ind.band_factor("sm_u", -0.5, 0.001, 0.001, 0.001) <= ind.BAND_FACTOR_RANGE[1]   # RP within errors of 0
+    assert ind.band_factor("sm_z", 0.082, 0.009, -0.081, 0.005) == 1.0           # opposite ways: colour unknown
+    assert ind.band_factor("sm_u", 0.035, 0.002, -0.0004, 0.001) > 1.3            # RP flat: a blue change
 
 
 def test_dilution_counts_neighbours_inside_the_beam():

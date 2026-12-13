@@ -20,7 +20,12 @@ What Gaia's change predicts for another band. The change's colour is known from 
 change as linear in 1/wavelength between BP (0.51 um) and RP (0.78 um) covers a grey screen (flat), interstellar-like
 dust (extinction close to 1/wavelength in the optical) and a temperature change (Wien side) to first order.
 `band_factor` is that line at the survey band's wavelength over its value at G's; it stays 1 unless BP and RP
-differ by more than twice their combined error, and is kept within BAND_FACTOR_RANGE.
+differ by more than twice their combined error, and is kept within BAND_FACTOR_RANGE. It also stays 1 when BP and RP
+changed in opposite directions, each by more than twice its own error: the line then crosses zero between them,
+close to G, and its ratios say nothing about other bands. An ordinary dimming does not do that; a neighbour's light
+in Gaia's BP and RP windows can (Gaia DR4 5330676055025720448, 0.9 degrees from the Galactic plane, 2026-12-13: BP
+8 % fainter, RP 8 % brighter, G 6.5 % fainter; the line expected 4 times Gaia's change in SkyMapper's i and z and
+a quarter of it in g and r, and read a fade that SkyMapper sees as "not seen").
 
 Blending. A survey with a wide point-spread function measures the star plus its neighbours, so the star's
 fractional change is diluted by 1 + c, with c the neighbours' flux inside the beam over the star's (`dilution`,
@@ -98,11 +103,14 @@ PROVISIONAL = ("asassn",)
 
 def band_factor(band, d_bp=np.nan, e_bp=np.nan, d_rp=np.nan, e_rp=np.nan):
     """The change expected in `band` over the change in G, from the BP and RP changes (module notes). 1 when BP
-    and RP are missing or agree within twice their combined error, and for a band with no listed wavelength."""
+    and RP are missing, agree within twice their combined error or went clearly in opposite directions, and for a
+    band with no listed wavelength."""
     lam = BAND_WAVELENGTH_UM.get(band)
     if lam is None or not (np.isfinite(d_bp) and np.isfinite(d_rp) and np.isfinite(e_bp) and np.isfinite(e_rp)):
         return 1.0
     if abs(d_bp - d_rp) <= 2 * np.hypot(e_bp, e_rp):
+        return 1.0
+    if d_bp * d_rp < 0 and abs(d_bp) > 2 * e_bp and abs(d_rp) > 2 * e_rp:
         return 1.0
     beta = (d_bp - d_rp) / (1 / BP_UM - 1 / RP_UM)
     at = lambda um: d_rp + beta * (1 / um - 1 / RP_UM)
