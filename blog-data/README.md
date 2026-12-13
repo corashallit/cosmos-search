@@ -47,6 +47,10 @@ that miss the bottom of a dip.
 `W1_err` (fractional), `W1_pred_grey` and `W1_pred_dust_in_front` (what W1 would do for a grey screen and for
 interstellar-type dust), `infrared_reading` (within 2σ: dust, spot, grey, none fits, unclear, no W1),
 `reviewers_top_explanation`, `p_interesting`, `other_surveys_during_gaia`, `other_surveys_after_gaia`.
+`other_surveys_during_gaia` (seen, undecided, not_seen, no_data: did ZTF or SkyMapper see Gaia's change over
+Gaia's own dates) is from the re-run of 2026-12-13 with the corrected check (Gaia's own light curve as the shape of
+the change): seen 82, undecided 48, no_data 38, none not_seen. The first run (2026-12-07) had seen 44, undecided
+45, not_seen 2, no_data 77. `other_surveys_after_gaia` is from the first run.
 
 **occurrence_limit.csv**: `rate_pct_per_yr` (steady fade rate), `dr4_one_in` (fewer than 1 in N FGK dwarfs fade
 this fast, 95 % upper limit), `dr4_limit_fraction`, `dr4_stars_in_region`, `dr4_recall`, `dr4_fading_past_cut`,
@@ -103,7 +107,8 @@ and 0.07 mag (r) brighter than in 2019-20, so about half of the 2018 fading came
 (2014.6-2016.5 to 2019-20) G fell 0.32 mag, 26 % in flux. ZTF began in March 2018, so it saw only the end of the
 fade. The project's survey check had marked the star "not seen": it compared ZTF with a step-shaped model of the
 fade that starts in August 2018, 1.5 years after the real fading began, and expected the whole 25 % drop inside
-ZTF's first months. The cause of the dimming is unknown.
+ZTF's first months. The corrected check (2026-12-13) reads it as seen. The likeliest cause is starspots on a
+fast-spinning, magnetically active star (a 1.63-day period in ZTF; rough odds 60 %), not settled without a spectrum.
 
 **ztf_395460423754833792_raw.csv**: `expid`, `mjd`, `year`, `filter`, `mag`, `mag_err`, `field`, `ccdid`, `qid`,
 `oid`, as IRSA serves them (catflags = 0).
