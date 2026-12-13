@@ -22,6 +22,8 @@ Fetch any file at `https://raw.githubusercontent.com/corashallit/cosmos-search/m
 | `ztf_g_475267474518966528_raw.csv` | The same ZTF g points as IRSA serves them (catflags = 0) | 353 |
 | `ztf_395460423754833792_differential.csv` | ZTF g and r of 395460423754833792 relative to 22-25 comparison stars on the same CCD quadrant, with a column scaled to Gaia's G | 3,220 |
 | `ztf_395460423754833792_raw.csv` | The same ZTF g and r points as IRSA serves them (catflags = 0) | 3,220 |
+| `check_5967468449154291840_passes.csv` | Every DR4 pass of 5967468449154291840: relative G, BP, RP, on-board window truncation, scan angle | 59 |
+| `check_5967468449154291840.png` (+ `_dark.png`) | Figure: that star's G, BP and RP per pass, and BP/RP dimming against G on the passes that have all three | – |
 | `stars_map_int16.bin` (+ `.json`) | 3-D star map: 2,006,085 random DR4 stars with good parallaxes, then the 15 standouts | 2,006,100 |
 | `stars_map_sample_100k.csv` | 100,000 random rows of the map as text, for a quick look | 100,000 |
 
@@ -68,8 +70,10 @@ highlight, spotted star, unexplained, artefact, other standout), `named_in_post`
 - `transit_id`, `fov` (1 or 2: which of Gaia's two telescopes), `n_obs` (CCDs averaged into the G point)
 
 Values are as published by ESA, with no drift correction. DR4 carries no marks for measurements rejected by the
-variability processing, so a few bad points remain; 5967468449154291840 is in the list as a likely processing
-artefact. (395460423754833792 was listed as one too, until ZTF showed that its fade is real: see below.)
+variability processing, so a few bad points remain. Two stars were first listed as likely processing artefacts and
+both turned out real: 395460423754833792 (ZTF saw its fade, see below) and 5967468449154291840 (its BP and RP are
+missing on its deepest passes, see `check_5967468449154291840_passes.csv`). Passes whose BP or RP window was
+truncated on board have no BP or RP row in this file, because DR4 gives them no flux.
 
 **ztf_g_475267474518966528_differential.csv**: `expid` (ZTF exposure), `yr`, `dmag_target` (star 475's g minus its
 own median, minus the median shift of 5 comparison stars on the same exposure; magnitudes, positive = fainter),
@@ -100,6 +104,17 @@ ZTF's first months. The cause of the dimming is unknown.
 
 **ztf_395460423754833792_raw.csv**: `expid`, `mjd`, `year`, `filter`, `mag`, `mag_err`, `field`, `ccdid`, `qid`,
 `oid`, as IRSA serves them (catflags = 0).
+
+**check_5967468449154291840_passes.csv**: one row per Gaia DR4 pass of 5967468449154291840, read from the DR4 bulk
+file `Gaia/gdr4/Photometry/EpochPhotometry/data/region=A11220/sector_001/EpochPhotometry_A11220_001_005.parquet`.
+`transit_id`, `year`, `g_rel`, `bp_rel`, `rp_rel` (flux over the star's median in that band; empty where DR4 has no
+flux), `g_n_ccd` (CCDs in the G point), `bp_window_truncated`, `rp_window_truncated` (`transit_acq_flags` bits 1
+and 0: the window was cut short on board, which happens to the fainter of two close sources), `scan_angle_deg`
+(from ESA's Gaia Observation Forecast Tool), `fov` (FoVP/FoVF: preceding or following telescope),
+`transit_acq_flags`, `transit_proc_flags` (as published). Both windows are truncated on the 9 passes where G is
+at 7-25 % of normal and on no other pass: the star was then fainter than its neighbour 5967468453453500160
+(1.35 arcsec away, G 18.79). On the 8 dimmed passes with all three bands, BP lost the most light on 6. The
+check's notes are in the project folder blog-checks/5967468449154291840/.
 
 **stars_map_int16.bin**: little-endian int16, 5 values per star (10 bytes), 2,006,100 records:
 
@@ -136,4 +151,6 @@ kpc). `stars_map_int16.json` repeats this layout in machine-readable form.
 
 `build/` holds the scripts that made these files (they read the project's shared folder and the ESA archive with
 `GAIA_USER`/`GAIA_PASSWORD`): `build_small.py` (standouts, light curves, ZTF of star 475), `build_ztf395.py` (ZTF of 395460423754833792), `build_numbers.py` (funnel,
-infrared, shortlist, occurrence limit), `build_map.py` (the map), `tap.py` (ESA TAP client).
+infrared, shortlist, occurrence limit), `build_map.py` (the map), `tap.py` (ESA TAP client), `check_5967.py`
+(the figure of 5967468449154291840, from that star's rows of the DR4 bulk file named above:
+`python check_5967.py star.parquet OUT_PREFIX`, run with the repository on the path).
